@@ -248,10 +248,26 @@ During development, `bun cli/index.ts <command>` (or `bun link` to put `saml-too
 
 ### Releasing
 
-1. Bump `version` in `package.json` and commit.
-2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`
+Releases are automated on push to `main` using [Conventional Commits](https://www.conventionalcommits.org/):
 
-The [Release workflow](.github/workflows/release.yml) checks that the tag matches `package.json`, runs the tests, builds every target, and publishes a GitHub Release with `.tar.gz`/`.zip` archives and a `checksums.txt` that the install script verifies against.
+| Commit prefix | Semver bump |
+| --- | --- |
+| `fix:`, `perf:`, `revert:` | Patch (`0.1.0` → `0.1.1`) |
+| `feat:` | Minor (`0.1.0` → `0.2.0`) |
+| `feat!:`, `fix!:`, or `BREAKING CHANGE:` footer | Major (`0.1.0` → `1.0.0`) |
+| `chore:`, `docs:`, `refactor:`, `test:`, `ci:`, `build:`, `style:` | No release |
+
+1. PR titles are validated against Conventional Commits in [test.yml](.github/workflows/test.yml) (use Squash & Merge so the PR title becomes the commit message on `main`).
+2. On push to `main`, [version.yml](.github/workflows/version.yml) runs `scripts/bump-version.ts` against commits since the last `v*` tag, commits the updated `package.json` (`chore(release): vX.Y.Z`), and pushes the `vX.Y.Z` tag directly using a GitHub App token.
+3. Pushing the tag triggers [release.yml](.github/workflows/release.yml), which verifies the tag matches `package.json`, runs tests, builds every target, and publishes a GitHub Release with `.tar.gz`/`.zip` archives and `checksums.txt`.
+
+#### GitHub App setup
+
+Configure two repository secrets for `version.yml`:
+- `RELEASE_APP_ID`: your GitHub App's ID
+- `RELEASE_APP_PRIVATE_KEY`: the App's PEM private key
+
+Grant the App **Contents: Read and write** permission, install it on this repository, and (if `main` has branch protection / rulesets) add the App to the bypass list.
 
 ## Complete Testing Workflow
 
