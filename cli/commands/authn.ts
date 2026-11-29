@@ -1,30 +1,17 @@
-#!/usr/bin/env bun
 import { parseArgs } from "node:util";
-import type { SAMLConfig } from "./saml-config";
-import { defaultConfig } from "./.saml-config";
+import type { SAMLConfig } from "../../lib/saml-config";
 import {
   buildAuthnRequest,
   encodeForRedirect,
   encodeForPost,
   buildRedirectUrl,
   buildPostForm,
-} from "./saml-lib";
+} from "../../lib/saml-lib";
+import { BIN, loadSamlConfig, openHtmlInBrowser, openInBrowser } from "../util";
 
-interface CLIOptions {
-  binding?: "POST" | "GET";
-  destination?: string;
-  entityId?: string;
-  acsUrl?: string;
-  output?: "url" | "html" | "xml" | "browser";
-  relayState?: string;
-  forceAuthn?: boolean;
-  isPassive?: boolean;
-  config?: string;
-}
-
-async function main() {
+export async function run(argv: string[]) {
   const { values } = parseArgs({
-    args: process.argv.slice(2),
+    args: argv,
     options: {
       binding: {
         type: "string",
@@ -77,7 +64,7 @@ async function main() {
     console.log(`
 SAML AuthnRequest Testing Tool
 
-Usage: bun send-authnrequest.ts [options]
+Usage: ${BIN} authn [options]
 
 Options:
   -b, --binding <POST|GET>      Binding type (default: POST)
@@ -93,31 +80,27 @@ Options:
 
 Examples:
   # Send POST binding request and open in browser
-  bun send-authnrequest.ts -b POST -d https://idp.example.com/sso
+  ${BIN} authn -b POST -d https://idp.example.com/sso
 
   # Generate GET binding URL
-  bun send-authnrequest.ts -b GET -d https://idp.example.com/sso -o url
+  ${BIN} authn -b GET -d https://idp.example.com/sso -o url
 
   # Output raw XML
-  bun send-authnrequest.ts -o xml
+  ${BIN} authn -o xml
 
   # Use custom config file
-  bun send-authnrequest.ts -c my-config.ts
+  ${BIN} authn -c my-config.ts
 `);
     process.exit(0);
   }
 
   // Load configuration
-  let config: SAMLConfig = { ...defaultConfig };
-
-  if (values.config) {
-    try {
-      const customConfig = await import(`./${values.config}`);
-      config = customConfig.default || customConfig.config;
-    } catch (error) {
-      console.error(`Error loading config file: ${error}`);
-      process.exit(1);
-    }
+  let config: SAMLConfig;
+  try {
+    config = await loadSamlConfig(values.config);
+  } catch (error) {
+    console.error(`Error loading config file: ${(error as Error).message}`);
+    process.exit(1);
   }
 
   // Override with CLI options
@@ -168,7 +151,7 @@ Examples:
     } else if (output === "browser") {
       console.log(`🌐 Opening browser with GET binding...`);
       console.log(`URL: ${redirectUrl}\n`);
-      await Bun.$`open ${redirectUrl}`;
+      await openInBrowser(redirectUrl);
     } else {
       console.log(redirectUrl);
     }
@@ -181,28 +164,11 @@ Examples:
       console.log("HTML POST Form:");
       console.log(postForm);
     } else if (output === "browser") {
-      // Save to temp file and open in browser
-      const tmpFile = `/tmp/saml-post-${Date.now()}.html`;
-      await Bun.write(tmpFile, postForm);
       console.log(`🌐 Opening browser with POST binding...`);
+      const tmpFile = await openHtmlInBrowser(postForm, "saml-post");
       console.log(`Temp file: ${tmpFile}\n`);
-      await Bun.$`open ${tmpFile}`;
-
-      // Clean up after a delay
-      setTimeout(async () => {
-        try {
-          await Bun.$`rm ${tmpFile}`;
-        } catch (e) {
-          // Ignore cleanup errors
-        }
-      }, 5000);
     } else {
       console.log(postForm);
     }
   }
 }
-
-main().catch((error) => {
-  console.error("Error:", error);
-  process.exit(1);
-});

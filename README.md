@@ -4,8 +4,24 @@ A Bun-based testing tool for sending and receiving SAML messages. Send SAML Auth
 
 ## Installation
 
+### Standalone binary (no Bun required)
+
+macOS and Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dsmrt/saml-tool/main/scripts/install.sh | sh
+```
+
+This installs `saml-tool` to `~/.local/bin`. Set `SAML_TOOL_INSTALL_DIR` to install somewhere else, or `SAML_TOOL_VERSION=v0.1.0` to pin a version.
+On Windows, download `saml-tool-windows-x64.zip` from the [releases page](https://github.com/dsmrt/saml-tool/releases).
+
+`saml-tool init` and `saml-tool metadata --gen-cert` call `openssl`, so it needs to be installed for those two commands.
+
+### From source
+
 ```bash
 bun install
+bun cli/index.ts --help    # or `bun link` to put `saml-tool` on your PATH
 ```
 
 ## Quick Start
@@ -80,7 +96,7 @@ The `.saml-config.ts` file is gitignored by default, so you can safely add your 
 
 ### Custom Configuration File
 
-Create a custom config file (e.g., `my-config.ts`) based on `example-config.ts`:
+Create a custom config file (e.g., `my-config.ts`) based on `examples/example-config.ts`:
 
 ```typescript
 import type { SAMLConfig } from "./saml-config";
@@ -103,13 +119,13 @@ export const config: SAMLConfig = {
 Then use it:
 
 ```bash
-bun send-authnrequest.ts -c my-config.ts
+bun cli/index.ts authn -c my-config.ts
 ```
 
 ## CLI Options
 
 ```
-Usage: bun send-authnrequest.ts [options]
+Usage: saml-tool authn [options]
 
 Options:
   -b, --binding <POST|GET>      Binding type (default: POST)
@@ -130,39 +146,39 @@ Options:
 
 ```bash
 # Send POST binding request and open in browser
-bun send-authnrequest.ts -b POST -d https://idp.example.com/sso
+bun cli/index.ts authn -b POST -d https://idp.example.com/sso
 
 # Send GET binding request and open in browser
-bun send-authnrequest.ts -b GET -d https://idp.example.com/sso
+bun cli/index.ts authn -b GET -d https://idp.example.com/sso
 ```
 
 ### Output Options
 
 ```bash
 # Generate redirect URL only (for GET binding)
-bun send-authnrequest.ts -b GET -d https://idp.example.com/sso -o url
+bun cli/index.ts authn -b GET -d https://idp.example.com/sso -o url
 
 # Generate HTML form only (for POST binding)
-bun send-authnrequest.ts -b POST -d https://idp.example.com/sso -o html
+bun cli/index.ts authn -b POST -d https://idp.example.com/sso -o html
 
 # Output raw XML
-bun send-authnrequest.ts -o xml
+bun cli/index.ts authn -o xml
 ```
 
 ### Advanced Options
 
 ```bash
 # Force authentication with RelayState
-bun send-authnrequest.ts -d https://idp.example.com/sso -f -r "https://myapp.com/dashboard"
+bun cli/index.ts authn -d https://idp.example.com/sso -f -r "https://myapp.com/dashboard"
 
 # Custom entity ID and ACS URL
-bun send-authnrequest.ts \
+bun cli/index.ts authn \
   -d https://idp.example.com/sso \
   -e "https://myapp.com/metadata" \
   -a "https://myapp.com/saml/acs"
 
 # Use custom config with specific options
-bun send-authnrequest.ts -c production-config.ts -b GET -f
+bun cli/index.ts authn -c production-config.ts -b GET -f
 ```
 
 ## Package Scripts
@@ -224,17 +240,41 @@ bun run authn:xml
 
 ```
 saml-tool/
-├── saml-config.ts          # Configuration interface (checked in)
-├── .saml-config.ts         # Your config values (gitignored)
-├── saml-lib.ts             # SAML encoding library (for sending)
-├── saml-decoder.ts         # SAML decoding library (for receiving)
-├── send-authnrequest.ts    # CLI tool for sending AuthnRequest
-├── receiver-server.ts      # Local SAML receiver/decoder server
-├── receiver.html           # Web UI for SAML receiver
-├── receiver.ts             # Frontend script for receiver UI
-├── example-config.ts       # Example custom configuration
-└── README.md               # This file
+├── cli/
+│   ├── index.ts            # CLI entry point / subcommand dispatcher (`saml-tool`)
+│   ├── util.ts             # Shared helpers (config loading, opening the browser)
+│   └── commands/           # authn, response, init, metadata, receiver
+├── lib/                    # SAML libraries (encode, decode, sign, metadata) + tests
+│   ├── saml-config.ts      # SP config interface
+│   └── response-config.ts  # IdP response config interface
+├── src/                    # Receiver web UI (React + Tailwind + shadcn/ui)
+├── examples/
+│   └── example-config.ts   # Example custom configuration
+├── scripts/
+│   ├── build.ts            # Compiles standalone executables into dist/
+│   └── test-receiver.ts    # Sends a test message to a running receiver
+├── .saml-config.ts         # Your SP config values (gitignored)
+└── .saml-response-config.ts # Your IdP response config (gitignored, `saml-tool init`)
 ```
+
+Config files are loaded from the directory you run the CLI in, never bundled into the binary.
+
+## Building a Standalone Binary
+
+```bash
+bun run build        # current platform → dist/saml-tool
+bun run build:all    # macOS/Linux (x64 + arm64) and Windows x64 → dist/saml-tool-<os>-<arch>
+```
+
+The binaries embed the Bun runtime and the receiver UI, so they run without Bun installed.
+During development, `bun cli/index.ts <command>` (or `bun link` to put `saml-tool` on your PATH) runs from source.
+
+### Releasing
+
+1. Bump `version` in `package.json` and commit.
+2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`
+
+The [Release workflow](.github/workflows/release.yml) checks that the tag matches `package.json`, runs the tests, builds every target, and publishes a GitHub Release with `.tar.gz`/`.zip` archives and a `checksums.txt` that the install script verifies against.
 
 ## Complete Testing Workflow
 
@@ -248,7 +288,7 @@ saml-tool/
 3. **Send a test SAML message**:
    ```bash
    # In another terminal
-   bun send-authnrequest.ts -d http://localhost:3000/receive -r "mystate123"
+   bun cli/index.ts authn -d http://localhost:3000/receive -r "mystate123"
    ```
 
 4. **View the decoded message** in your browser, including:

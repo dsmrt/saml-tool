@@ -1,7 +1,7 @@
-#!/usr/bin/env bun
 import { parseArgs } from "node:util";
 import { existsSync } from "node:fs";
 import { resolve, relative, dirname } from "node:path";
+import { BIN } from "../util";
 
 const HELP = `
 SAML Response Config Generator
@@ -9,7 +9,7 @@ SAML Response Config Generator
 Scaffolds a config file for sending IdP-initiated SAML Responses, and
 generates a self-signed cert/key pair for signing.
 
-Usage: bun init-response-config.ts [options]
+Usage: ${BIN} init [options]
 
 Options:
   -o, --output <path>           Config file path (default: .saml-response-config.ts)
@@ -25,9 +25,9 @@ Options:
   -h, --help                    Show this help
 `;
 
-async function main() {
+export async function run(argv: string[]) {
     const { values } = parseArgs({
-        args: process.argv.slice(2),
+        args: argv,
         options: {
             output: { type: "string", short: "o", default: ".saml-response-config.ts" },
             "cert-dir": { type: "string", default: "certs" },
@@ -86,6 +86,7 @@ async function main() {
         certPath: relCert,
         keyPath: relKey,
         skipCert: values["skip-cert"] as boolean,
+        typesImport: typesImportPath(configDir),
     });
 
     await Bun.write(outputPath, configContents);
@@ -97,8 +98,8 @@ async function main() {
     }
     console.log(`\nNext steps:
   1. (Optional) edit ${values.output} — tweak attributes, signing flags, session.
-  2. Start the receiver:    bun run receiver
-  3. Send a Response:       bun run response`);
+  2. Start the receiver:    ${BIN} receiver
+  3. Send a Response:       ${BIN} response`);
 }
 
 interface GenCertOpts {
@@ -126,6 +127,8 @@ interface RenderOpts {
     certPath: string;
     keyPath: string;
     skipCert: boolean;
+    /** Relative import path for the SAMLResponseConfig type, if available. */
+    typesImport?: string;
 }
 
 function renderConfig(o: RenderOpts): string {
@@ -136,9 +139,11 @@ function renderConfig(o: RenderOpts): string {
         : `        certificatePath: ${JSON.stringify(o.certPath)},
         privateKeyPath: ${JSON.stringify(o.keyPath)},`;
 
-    return `import type { SAMLResponseConfig } from "./response-config";
+    const header = o.typesImport
+        ? `import type { SAMLResponseConfig } from ${JSON.stringify(o.typesImport)};\n\nexport const responseConfig: SAMLResponseConfig = {`
+        : `export const responseConfig = {`;
 
-export const responseConfig: SAMLResponseConfig = {
+    return `${header}
     idp: {
         entityId: ${JSON.stringify(o.idpEntityId)},
 ${certBlock}
@@ -186,7 +191,15 @@ ${certBlock}
 `;
 }
 
-main().catch((err) => {
-    console.error("Error:", err);
-    process.exit(1);
-});
+/**
+ * When running from a source checkout, point the generated config at the
+ * SAMLResponseConfig type so editors can type-check it. A compiled binary has
+ * no type definitions on disk, so the config is emitted untyped.
+ */
+function typesImportPath(configDir: string): string | undefined {
+    if (Bun.isStandaloneExecutable) return undefined;
+    const typesFile = resolve(import.meta.dir, "../../lib/response-config.ts");
+    if (!existsSync(typesFile)) return undefined;
+    const rel = relative(configDir, typesFile).replace(/\\/g, "/").replace(/\.ts$/, "");
+    return rel.startsWith(".") ? rel : `./${rel}`;
+}

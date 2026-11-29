@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Inbox, KeyRound, Radio } from "lucide-react";
-import type { DecodedSAMLMessage } from "../saml-decoder";
+import type { DecodedSAMLMessage } from "../lib/saml-decoder";
 import { Card, CardContent } from "@/components/ui/card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CopyButton } from "@/components/copy-button";

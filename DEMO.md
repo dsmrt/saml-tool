@@ -23,9 +23,9 @@ You should see:
 📍 Send SAML messages to: http://localhost:3000/receive
 
 Example commands:
-  bun send-authnrequest.ts -d http://localhost:3000/receive
-  bun send-authnrequest.ts -d http://localhost:3000/receive -b GET
-  bun send-authnrequest.ts -d http://localhost:3000/receive -r "https://example.com/return"
+  bun cli/index.ts authn -d http://localhost:3000/receive
+  bun cli/index.ts authn -d http://localhost:3000/receive -b GET
+  bun cli/index.ts authn -d http://localhost:3000/receive -r "https://example.com/return"
 ```
 
 ### Terminal 2: Send SAML Messages
@@ -34,16 +34,16 @@ Keep Terminal 1 running, and in Terminal 2:
 
 ```bash
 # Send a POST binding request with RelayState
-bun send-authnrequest.ts -d http://localhost:3000/receive -r "my-relay-state-123"
+bun cli/index.ts authn -d http://localhost:3000/receive -r "my-relay-state-123"
 
 # Send a GET binding request
-bun send-authnrequest.ts -d http://localhost:3000/receive -b GET -r "another-state"
+bun cli/index.ts authn -d http://localhost:3000/receive -b GET -r "another-state"
 
 # Force authentication
-bun send-authnrequest.ts -d http://localhost:3000/receive -f -r "forced-auth"
+bun cli/index.ts authn -d http://localhost:3000/receive -f -r "forced-auth"
 
 # Custom issuer and ACS URL
-bun send-authnrequest.ts \
+bun cli/index.ts authn \
   -d http://localhost:3000/receive \
   -e "https://myapp.com/metadata" \
   -a "https://myapp.com/acs" \
@@ -99,7 +99,7 @@ The receiver will automatically display:
 Use the included test script to verify everything works:
 
 ```bash
-bun test-receiver.ts
+bun run test:receiver
 ```
 
 Output:
@@ -151,7 +151,7 @@ Sending SAML AuthnRequest to http://localhost:3000/receive...
 
 3. **Send a test request**:
    ```bash
-   bun send-authnrequest.ts -c my-test-config.ts -r "return-to-dashboard"
+   bun cli/index.ts authn -c my-test-config.ts -r "return-to-dashboard"
    ```
 
 4. **Review the decoded message** at http://localhost:3000 to verify:

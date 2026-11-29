@@ -1,22 +1,29 @@
 {
   "name": "saml-tool",
-  "module": "index.ts",
+  "version": "0.1.0",
+  "module": "cli/index.ts",
+  "bin": {
+    "saml-tool": "./cli/index.ts"
+  },
   "type": "module",
   "private": true,
   "scripts": {
-    "authn": "bun send-authnrequest.ts",
-    "authn:get": "bun send-authnrequest.ts -b GET",
-    "authn:post": "bun send-authnrequest.ts -b POST",
-    "authn:xml": "bun send-authnrequest.ts -o xml",
-    "response:init": "bun init-response-config.ts",
-    "response": "bun send-response.ts",
-    "response:xml": "bun send-response.ts -o xml",
-    "metadata": "bun generate-metadata.ts",
-    "metadata:idp": "bun generate-metadata.ts idp",
-    "metadata:sp": "bun generate-metadata.ts sp",
-    "receiver": "bun --hot receiver-server.ts",
+    "cli": "bun cli/index.ts",
+    "authn": "bun cli/index.ts authn",
+    "authn:get": "bun cli/index.ts authn -b GET",
+    "authn:post": "bun cli/index.ts authn -b POST",
+    "authn:xml": "bun cli/index.ts authn -o xml",
+    "response:init": "bun cli/index.ts init",
+    "response": "bun cli/index.ts response",
+    "response:xml": "bun cli/index.ts response -o xml",
+    "metadata": "bun cli/index.ts metadata",
+    "metadata:idp": "bun cli/index.ts metadata idp",
+    "metadata:sp": "bun cli/index.ts metadata sp",
+    "receiver": "bun --hot cli/index.ts receiver",
+    "build": "bun scripts/build.ts",
+    "build:all": "bun scripts/build.ts --all",
     "test": "bun test",
-    "test:receiver": "bun test-receiver.ts"
+    "test:receiver": "bun scripts/test-receiver.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.4",

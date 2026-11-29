@@ -19,10 +19,10 @@ bun run authn:get
 
 ```bash
 # Test against your IdP (POST binding)
-bun send-authnrequest.ts -d https://your-idp.com/sso -b POST
+bun cli/index.ts authn -d https://your-idp.com/sso -b POST
 
 # Test against your IdP (GET binding)
-bun send-authnrequest.ts -d https://your-idp.com/sso -b GET
+bun cli/index.ts authn -d https://your-idp.com/sso -b GET
 ```
 
 ## Custom Configuration
@@ -31,7 +31,7 @@ bun send-authnrequest.ts -d https://your-idp.com/sso -b GET
 
 ```bash
 # Specify all parameters via CLI
-bun send-authnrequest.ts \
+bun cli/index.ts authn \
   -d "https://sso.example.com/idp/SSO.saml2" \
   -e "https://myapp.com/saml/metadata" \
   -a "https://myapp.com/saml/acs" \
@@ -68,7 +68,7 @@ export const config: SAMLConfig = {
 Then use it:
 
 ```bash
-bun send-authnrequest.ts -c my-idp-config.ts
+bun cli/index.ts authn -c my-idp-config.ts
 ```
 
 ## Output Formats
@@ -77,7 +77,7 @@ bun send-authnrequest.ts -c my-idp-config.ts
 
 ```bash
 # Output just the URL
-bun send-authnrequest.ts -b GET -d https://idp.example.com/sso -o url
+bun cli/index.ts authn -b GET -d https://idp.example.com/sso -o url
 
 # Output:
 # https://idp.example.com/sso?SAMLRequest=...
@@ -87,7 +87,7 @@ bun send-authnrequest.ts -b GET -d https://idp.example.com/sso -o url
 
 ```bash
 # Output the HTML form
-bun send-authnrequest.ts -b POST -d https://idp.example.com/sso -o html
+bun cli/index.ts authn -b POST -d https://idp.example.com/sso -o html
 
 # Outputs complete HTML page with auto-submitting form
 ```
@@ -96,7 +96,7 @@ bun send-authnrequest.ts -b POST -d https://idp.example.com/sso -o html
 
 ```bash
 # Output the raw SAML request
-bun send-authnrequest.ts -o xml
+bun cli/index.ts authn -o xml
 
 # Useful for debugging or manual inspection
 ```
@@ -107,7 +107,7 @@ bun send-authnrequest.ts -o xml
 
 ```bash
 # SimpleSAMLphp typically uses POST binding
-bun send-authnrequest.ts \
+bun cli/index.ts authn \
   -d "https://your-domain.com/simplesaml/saml2/idp/SSOService.php" \
   -e "https://your-sp.com/metadata" \
   -a "https://your-sp.com/saml/acs" \
@@ -118,7 +118,7 @@ bun send-authnrequest.ts \
 
 ```bash
 # Okta IdP URL format
-bun send-authnrequest.ts \
+bun cli/index.ts authn \
   -d "https://your-domain.okta.com/app/your-app-id/sso/saml" \
   -e "https://your-app.com/saml/metadata" \
   -a "https://your-app.com/saml/acs" \
@@ -129,7 +129,7 @@ bun send-authnrequest.ts \
 
 ```bash
 # Azure AD IdP URL format
-bun send-authnrequest.ts \
+bun cli/index.ts authn \
   -d "https://login.microsoftonline.com/your-tenant-id/saml2" \
   -e "https://your-app.com/saml/metadata" \
   -a "https://your-app.com/saml/acs" \
@@ -140,7 +140,7 @@ bun send-authnrequest.ts \
 
 ```bash
 # Auth0 IdP URL format
-bun send-authnrequest.ts \
+bun cli/index.ts authn \
   -d "https://your-domain.auth0.com/samlp/your-client-id" \
   -e "urn:your-app:saml" \
   -a "https://your-app.com/saml/acs" \
@@ -153,21 +153,21 @@ bun send-authnrequest.ts \
 
 ```bash
 # Force user to re-authenticate even if session exists
-bun send-authnrequest.ts -d https://idp.example.com/sso -f
+bun cli/index.ts authn -d https://idp.example.com/sso -f
 ```
 
 ### Passive Authentication
 
 ```bash
 # Don't prompt user, only authenticate if session exists
-bun send-authnrequest.ts -d https://idp.example.com/sso -p
+bun cli/index.ts authn -d https://idp.example.com/sso -p
 ```
 
 ### With RelayState
 
 ```bash
 # Pass a RelayState parameter (returned after authentication)
-bun send-authnrequest.ts \
+bun cli/index.ts authn \
   -d https://idp.example.com/sso \
   -r "https://myapp.com/protected/resource"
 ```
@@ -178,13 +178,13 @@ Create separate config files for different environments:
 
 ```bash
 # Development
-bun send-authnrequest.ts -c dev-config.ts
+bun cli/index.ts authn -c dev-config.ts
 
 # Staging
-bun send-authnrequest.ts -c staging-config.ts
+bun cli/index.ts authn -c staging-config.ts
 
 # Production
-bun send-authnrequest.ts -c prod-config.ts
+bun cli/index.ts authn -c prod-config.ts
 ```
 
 ## Programmatic Usage
@@ -228,7 +228,7 @@ console.log("HTML Form:", form);
 
 ```bash
 # Run with verbose output
-bun send-authnrequest.ts -d https://idp.example.com/sso -o xml
+bun cli/index.ts authn -d https://idp.example.com/sso -o xml
 
 # This shows:
 # - Configuration being used
@@ -240,13 +240,13 @@ bun send-authnrequest.ts -d https://idp.example.com/sso -o xml
 
 ```bash
 # View raw XML
-bun send-authnrequest.ts -o xml
+bun cli/index.ts authn -o xml
 
 # View encoded request in URL
-bun send-authnrequest.ts -b GET -o url
+bun cli/index.ts authn -b GET -o url
 
 # View POST form HTML
-bun send-authnrequest.ts -b POST -o html
+bun cli/index.ts authn -b POST -o html
 ```
 
 ## Tips

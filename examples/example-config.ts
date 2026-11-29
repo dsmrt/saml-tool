@@ -1,4 +1,4 @@
-import type { SAMLConfig } from "./saml-config";
+import type { SAMLConfig } from "../lib/saml-config";
 
 // Example custom configuration
 // Copy this file and modify for your specific IdP/SP setup

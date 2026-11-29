@@ -1,5 +1,5 @@
 import { FileCode2, Lock, LockOpen, MapPin, Package, ShieldAlert, ShieldCheck } from "lucide-react";
-import type { AssertionInfo, DecodedSAMLMessage } from "../../saml-decoder";
+import type { AssertionInfo, DecodedSAMLMessage } from "../../lib/saml-decoder";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";

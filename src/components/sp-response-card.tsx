@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, FileWarning, Loader2, RefreshCw, Send } from "lucide-react";
-import type { SpResponsePreview, ValueSource } from "../../saml-response-lib";
+import type { SpResponsePreview, ValueSource } from "../../lib/saml-response-lib";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
