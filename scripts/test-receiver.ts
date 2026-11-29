@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 // Quick test script to send a SAML message to the receiver and check the API
 
-import { buildAuthnRequest, encodeForPost } from "./saml-lib";
-import { defaultConfig } from "./.saml-config";
+import { buildAuthnRequest, encodeForPost } from "../lib/saml-lib";
+import { loadSamlConfig } from "../cli/util";
+const defaultConfig = await loadSamlConfig();
 
 console.log("🧪 Testing SAML Receiver\n");
 
@@ -57,5 +58,5 @@ try {
 } catch (error) {
   console.error("❌ Error:", error);
   console.log("\nMake sure the receiver server is running:");
-  console.log("  bun run receiver");
+  console.log("  saml-tool receiver");
 }

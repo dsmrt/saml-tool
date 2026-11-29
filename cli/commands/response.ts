@@ -1,22 +1,22 @@
-#!/usr/bin/env bun
 import { parseArgs } from "node:util";
-import type { SAMLResponseConfig } from "./response-config";
+import type { SAMLResponseConfig } from "../../lib/response-config";
 import {
     buildAndSignResponse,
     encodeForPost,
     buildPostForm,
     loadResponseConfig,
     ResponseConfigNotFoundError,
-} from "./saml-response-lib";
+} from "../../lib/saml-response-lib";
+import { BIN, openHtmlInBrowser } from "../util";
 
 const HELP = `
 SAML Response Sender
 
-Loads a response config (created via init-response-config), builds a
+Loads a response config (created via "${BIN} init"), builds a
 SAML Response (optionally signed), and either prints the XML/HTML or
 opens it in a browser to POST to the SP.
 
-Usage: bun send-response.ts [options]
+Usage: ${BIN} response [options]
 
 Options:
   -c, --config <path>           Config file (default: .saml-response-config.ts)
@@ -32,9 +32,9 @@ Options:
   -h, --help                    Show this help
 `;
 
-async function main() {
+export async function run(argv: string[]) {
     const { values } = parseArgs({
-        args: process.argv.slice(2),
+        args: argv,
         options: {
             config: { type: "string", short: "c", default: ".saml-response-config.ts" },
             output: { type: "string", short: "o", default: "browser" },
@@ -62,7 +62,7 @@ async function main() {
     } catch (err) {
         if (err instanceof ResponseConfigNotFoundError) {
             console.error(`✖ ${err.message}`);
-            console.error(`  Generate one with: bun run response:init`);
+            console.error(`  Generate one with: ${BIN} init`);
         } else {
             console.error(`✖ ${(err as Error).message}`);
         }
@@ -120,27 +120,12 @@ async function main() {
     }
 
     if (output === "browser") {
-        const tmpFile = `/tmp/saml-response-${Date.now()}.html`;
-        await Bun.write(tmpFile, form);
         console.log(`🌐 Opening browser to POST Response...`);
+        const tmpFile = await openHtmlInBrowser(form, "saml-response");
         console.log(`   Temp file: ${tmpFile}\n`);
-        await Bun.$`open ${tmpFile}`.quiet();
-
-        setTimeout(async () => {
-            try {
-                await Bun.$`rm ${tmpFile}`.quiet();
-            } catch {
-                /* ignore */
-            }
-        }, 5000);
         return;
     }
 
     console.error(`✖ Unknown output type: ${output}. Use xml | html | encoded | browser.`);
     process.exit(1);
 }
-
-main().catch((err) => {
-    console.error("Error:", err);
-    process.exit(1);
-});

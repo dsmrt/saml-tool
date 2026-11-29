@@ -9,7 +9,7 @@ const CONFIG_PATH = ".saml-response-config.test.ts";
 const haveTestConfig = existsSync(CONFIG_PATH);
 
 const loadConfig = async () => {
-    const mod = await import(`./${CONFIG_PATH}`);
+    const mod = await import(resolve(CONFIG_PATH));
     const cfg = structuredClone(mod.responseConfig);
     const resolveRel = (p: string | undefined) =>
         p && !isAbsolute(p) ? resolve(process.cwd(), p) : p;

@@ -1,4 +1,3 @@
-#!/usr/bin/env bun
 import { parseArgs } from "node:util";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve, dirname, isAbsolute } from "node:path";
@@ -7,7 +6,8 @@ import {
     buildSpMetadata,
     type MetadataKey,
     type SamlBinding,
-} from "./metadata-lib";
+} from "../../lib/metadata-lib";
+import { BIN } from "../util";
 
 const HELP = `
 SAML Metadata Generator
@@ -16,8 +16,8 @@ Generates an EntityDescriptor XML document for either the IdP or the SP side,
 using your existing configs as defaults and overlaying CLI flags.
 
 Usage:
-  bun generate-metadata.ts idp [options]
-  bun generate-metadata.ts sp  [options]
+  ${BIN} metadata idp [options]
+  ${BIN} metadata sp  [options]
 
 Common options:
   -o, --output <path>           Write XML to file (default: stdout)
@@ -48,17 +48,17 @@ SP-only options:
 
 Examples:
   # IdP metadata using cert+entity from .saml-response-config.ts
-  bun generate-metadata.ts idp --sso-url https://idp.local/sso -o idp-metadata.xml
+  ${BIN} metadata idp --sso-url https://idp.local/sso -o idp-metadata.xml
 
   # SP metadata using .saml-config.ts, generating a fresh signing cert
-  bun generate-metadata.ts sp --gen-cert -o sp-metadata.xml
+  ${BIN} metadata sp --gen-cert -o sp-metadata.xml
 `;
 
-async function main() {
-    const positionals = process.argv.slice(2).filter((a) => !a.startsWith("-"));
+export async function run(argv: string[]) {
+    const positionals = argv.filter((a) => !a.startsWith("-"));
     const mode = positionals[0];
 
-    if (!mode || mode === "help" || process.argv.includes("-h") || process.argv.includes("--help")) {
+    if (!mode || mode === "help" || argv.includes("-h") || argv.includes("--help")) {
         console.log(HELP);
         process.exit(mode ? 0 : 1);
     }
@@ -69,7 +69,7 @@ async function main() {
     }
 
     const { values } = parseArgs({
-        args: process.argv.slice(2).filter((a) => a !== mode),
+        args: argv.filter((a) => a !== mode),
         options: {
             output: { type: "string", short: "o" },
             "entity-id": { type: "string", short: "e" },
@@ -256,8 +256,3 @@ function die(msg: string): never {
     console.error(`✖ ${msg}`);
     process.exit(1);
 }
-
-main().catch((err) => {
-    console.error("Error:", err);
-    process.exit(1);
-});

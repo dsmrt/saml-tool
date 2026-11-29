@@ -1,0 +1,100 @@
+name: Release
+
+# Push a tag matching package.json's version to publish a release:
+#   git tag v0.1.0 && git push origin v0.1.0
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # macOS binaries are built on macOS so they get a valid code signature.
+          - name: macos
+            os: macos-latest
+            targets: --target bun-darwin-arm64 --target bun-darwin-x64
+          - name: linux-windows
+            os: ubuntu-latest
+            targets: >-
+              --target bun-linux-x64 --target bun-linux-arm64
+              --target bun-linux-x64-musl --target bun-linux-arm64-musl
+              --target bun-windows-x64
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - run: bun install --frozen-lockfile
+
+      - name: Check tag matches package.json version
+        shell: bash
+        run: |
+          version="v$(bun -p 'require("./package.json").version')"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      - run: bun test
+
+      - run: bun scripts/build.ts ${{ matrix.targets }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+
+      # Each archive holds a single `saml-tool` (or `saml-tool.exe`) so the
+      # install script and manual installs get the same binary name everywhere.
+      - name: Package archives and checksums
+        working-directory: dist
+        run: |
+          mkdir ../release
+          for bin in saml-tool-*; do
+            name="${bin%.exe}"
+            stage="$(mktemp -d)"
+            if [[ "$bin" == *.exe ]]; then
+              cp "$bin" "$stage/saml-tool.exe"
+              (cd "$stage" && zip -q "$OLDPWD/../release/$name.zip" saml-tool.exe)
+            else
+              cp "$bin" "$stage/saml-tool"
+              chmod +x "$stage/saml-tool"
+              tar -czf "../release/$name.tar.gz" -C "$stage" saml-tool
+            fi
+          done
+          cd ../release
+          sha256sum * > checksums.txt
+          ls -lh
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
