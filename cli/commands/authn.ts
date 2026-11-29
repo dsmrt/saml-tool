@@ -8,8 +8,9 @@ import {
   buildPostForm,
 } from "../../lib/saml-lib";
 import { BIN, loadSamlConfig, openHtmlInBrowser, openInBrowser } from "../util";
+import { getProfilePaths, type CommandContext } from "../profiles";
 
-export async function run(argv: string[]) {
+export async function run(argv: string[], ctx: CommandContext) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -61,10 +62,11 @@ export async function run(argv: string[]) {
   });
 
   if (values.help) {
+    const profilePaths = getProfilePaths(ctx.profile);
     console.log(`
 SAML AuthnRequest Testing Tool
 
-Usage: ${BIN} authn [options]
+Usage: ${BIN} [--profile <name>] authn [options]
 
 Options:
   -b, --binding <POST|GET>      Binding type (default: POST)
@@ -75,7 +77,7 @@ Options:
   -r, --relayState <state>      RelayState parameter
   -f, --forceAuthn              Force authentication
   -p, --isPassive               Passive authentication
-  -c, --config <file>           Load configuration from file
+  -c, --config <file>           Load configuration from file (default: ${profilePaths.samlConfig})
   -h, --help                    Show this help message
 
 Examples:
@@ -88,6 +90,9 @@ Examples:
   # Output raw XML
   ${BIN} authn -o xml
 
+  # Use a named profile
+  ${BIN} --profile project-a authn
+
   # Use custom config file
   ${BIN} authn -c my-config.ts
 `);
@@ -97,7 +102,7 @@ Examples:
   // Load configuration
   let config: SAMLConfig;
   try {
-    config = await loadSamlConfig(values.config);
+    config = await loadSamlConfig(values.config, ctx.profile);
   } catch (error) {
     console.error(`Error loading config file: ${(error as Error).message}`);
     process.exit(1);

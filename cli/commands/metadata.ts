@@ -8,16 +8,19 @@ import {
     type SamlBinding,
 } from "../../lib/metadata-lib";
 import { BIN } from "../util";
+import { getProfilePaths, type CommandContext, type ProfilePaths } from "../profiles";
 
-const HELP = `
+function renderHelp(profile: string): string {
+    const paths = getProfilePaths(profile);
+    return `
 SAML Metadata Generator
 
 Generates an EntityDescriptor XML document for either the IdP or the SP side,
-using your existing configs as defaults and overlaying CLI flags.
+using your profile configs as defaults and overlaying CLI flags.
 
 Usage:
-  ${BIN} metadata idp [options]
-  ${BIN} metadata sp  [options]
+  ${BIN} [--profile <name>] metadata idp [options]
+  ${BIN} [--profile <name>] metadata sp  [options]
 
 Common options:
   -o, --output <path>           Write XML to file (default: stdout)
@@ -26,11 +29,11 @@ Common options:
       --gen-cert                Generate a self-signed cert/key pair
       --cert-cn <name>          Common Name for the generated cert
       --cert-days <n>           Validity period for the generated cert (default: 3650)
-      --cert-out-dir <path>     Output dir for generated certs (default: certs)
+      --cert-out-dir <path>     Output dir for generated certs (default: ${paths.certDir})
       --name-id-format <fmt>    NameIDFormat (repeatable)
       --valid-until <iso>       validUntil attribute (ISO 8601)
       --cache-duration <dur>    cacheDuration attribute (xsd:duration, e.g. PT24H)
-  -c, --config <path>           Source config file (defaults vary by mode)
+  -c, --config <path>           Source config file (defaults to active profile's config)
   -h, --help                    Show this help
 
 IdP-only options:
@@ -47,19 +50,21 @@ SP-only options:
       --no-want-assertions-signed   Set WantAssertionsSigned="false" (default: true)
 
 Examples:
-  # IdP metadata using cert+entity from .saml-response-config.ts
+  # IdP metadata using cert+entity from active profile's response-config.ts
   ${BIN} metadata idp --sso-url https://idp.local/sso -o idp-metadata.xml
 
-  # SP metadata using .saml-config.ts, generating a fresh signing cert
-  ${BIN} metadata sp --gen-cert -o sp-metadata.xml
+  # SP metadata using a named profile, generating a fresh signing cert
+  ${BIN} --profile project-a metadata sp --gen-cert -o sp-metadata.xml
 `;
+}
 
-export async function run(argv: string[]) {
+export async function run(argv: string[], ctx: CommandContext) {
+    const profilePaths = getProfilePaths(ctx.profile);
     const positionals = argv.filter((a) => !a.startsWith("-"));
     const mode = positionals[0];
 
     if (!mode || mode === "help" || argv.includes("-h") || argv.includes("--help")) {
-        console.log(HELP);
+        console.log(renderHelp(ctx.profile));
         process.exit(mode ? 0 : 1);
     }
 
@@ -77,7 +82,7 @@ export async function run(argv: string[]) {
             "gen-cert": { type: "boolean", default: false },
             "cert-cn": { type: "string" },
             "cert-days": { type: "string", default: "3650" },
-            "cert-out-dir": { type: "string", default: "certs" },
+            "cert-out-dir": { type: "string" },
             "name-id-format": { type: "string", multiple: true },
             "valid-until": { type: "string" },
             "cache-duration": { type: "string" },
@@ -98,8 +103,8 @@ export async function run(argv: string[]) {
 
     const xml =
         mode === "idp"
-            ? await buildIdp(values)
-            : await buildSp(values);
+            ? await buildIdp(values, profilePaths)
+            : await buildSp(values, profilePaths);
 
     if (values.output) {
         await Bun.write(resolve(values.output as string), xml);
@@ -134,13 +139,14 @@ function resolveCertPath(configDir: string, p: string | undefined): string | und
 async function resolveKey(
     values: CommonValues,
     role: "idp" | "sp",
+    defaultCertDir: string,
     fallbackCertPath?: string,
     fallbackCertInline?: string,
 ): Promise<MetadataKey | null> {
     let certContent: string | undefined;
 
     if (values["gen-cert"]) {
-        const dir = resolve(values["cert-out-dir"] as string);
+        const dir = resolve((values["cert-out-dir"] as string | undefined) ?? defaultCertDir);
         const certPath = resolve(dir, `${role}-cert.pem`);
         const keyPath = resolve(dir, `${role}-key.pem`);
         if (existsSync(certPath) || existsSync(keyPath)) {
@@ -179,11 +185,11 @@ function parseBindings(input: string | undefined, fallback: SamlBinding[]): Saml
         .filter((s): s is SamlBinding => s === "POST" || s === "REDIRECT");
 }
 
-async function buildIdp(values: CommonValues): Promise<string> {
-    const configPath = (values.config as string) ?? ".saml-response-config.ts";
+async function buildIdp(values: CommonValues, profilePaths: ProfilePaths): Promise<string> {
+    const configPath = (values.config as string | undefined) ?? profilePaths.responseConfig;
     const cfg = await loadConfig(configPath, ["responseConfig"]);
     const responseConfig = cfg?.responseConfig ?? cfg?.default ?? cfg?.config;
-    const configDir = (cfg?.__dir as string) ?? process.cwd();
+    const configDir = (cfg?.__dir as string) ?? profilePaths.dir;
 
     const entityId =
         (values["entity-id"] as string) ?? responseConfig?.idp?.entityId;
@@ -197,7 +203,7 @@ async function buildIdp(values: CommonValues): Promise<string> {
 
     const fallbackCertPath = resolveCertPath(configDir, responseConfig?.idp?.certificatePath);
     const fallbackCertInline = responseConfig?.idp?.certificate;
-    const key = await resolveKey(values, "idp", fallbackCertPath, fallbackCertInline);
+    const key = await resolveKey(values, "idp", profilePaths.certDir, fallbackCertPath, fallbackCertInline);
 
     const nameIdFormats = (values["name-id-format"] as string[] | undefined) ?? [
         responseConfig?.subject?.nameIdFormat ??
@@ -217,8 +223,8 @@ async function buildIdp(values: CommonValues): Promise<string> {
     });
 }
 
-async function buildSp(values: CommonValues): Promise<string> {
-    const configPath = (values.config as string) ?? ".saml-config.ts";
+async function buildSp(values: CommonValues, profilePaths: ProfilePaths): Promise<string> {
+    const configPath = (values.config as string | undefined) ?? profilePaths.samlConfig;
     const cfg = await loadConfig(configPath, ["defaultConfig"]);
     const samlConfig = cfg?.defaultConfig ?? cfg?.default ?? cfg?.config;
 
@@ -231,7 +237,7 @@ async function buildSp(values: CommonValues): Promise<string> {
     if (!entityId) die("SP entityId is required (use --entity-id or set defaultConfig.sp.entityId)");
     if (!acsUrl) die("SP ACS URL is required (use --acs-url or set defaultConfig.sp.assertionConsumerServiceURL)");
 
-    const key = await resolveKey(values, "sp");
+    const key = await resolveKey(values, "sp", profilePaths.certDir);
 
     const nameIdFormats = (values["name-id-format"] as string[] | undefined) ?? [
         samlConfig?.sp?.nameIDFormat ??

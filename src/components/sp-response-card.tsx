@@ -7,12 +7,14 @@ import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { InfoGrid, InfoItem } from "@/components/info-item";
 
+type SpResponsePreviewWithHint = SpResponsePreview & { initCommand?: string };
+
 /**
  * For a received AuthnRequest (SP-initiated login), preview the Response the
  * response config would produce and offer a button to POST it back to the SP.
  */
 export function SpResponseCard({ requestId }: { requestId: string }) {
-  const [preview, setPreview] = useState<SpResponsePreview | null>(null);
+  const [preview, setPreview] = useState<SpResponsePreviewWithHint | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -21,7 +23,7 @@ export function SpResponseCard({ requestId }: { requestId: string }) {
     setLoading(true);
     fetch("/api/sp-response")
       .then((res) => res.json())
-      .then((data: SpResponsePreview | null) => {
+      .then((data: SpResponsePreviewWithHint | null) => {
         if (!cancelled) setPreview(data);
       })
       .catch((err) => {
@@ -64,7 +66,7 @@ export function SpResponseCard({ requestId }: { requestId: string }) {
             <AlertDescription>
               <p>
                 Expected <code className="font-mono">{preview.configPath}</code>. Create one with{" "}
-                <code className="font-mono">bun run response:init</code>, then reload.
+                <code className="font-mono">{preview.initCommand ?? "saml-tool init"}</code>, then reload.
               </p>
             </AlertDescription>
           </Alert>
