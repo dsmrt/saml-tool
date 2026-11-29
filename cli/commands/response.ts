@@ -8,18 +8,21 @@ import {
     ResponseConfigNotFoundError,
 } from "../../lib/saml-response-lib";
 import { BIN, openHtmlInBrowser } from "../util";
+import { getProfilePaths, profileFlagPrefix, type CommandContext } from "../profiles";
 
-const HELP = `
+function renderHelp(profile: string): string {
+    const paths = getProfilePaths(profile);
+    return `
 SAML Response Sender
 
 Loads a response config (created via "${BIN} init"), builds a
 SAML Response (optionally signed), and either prints the XML/HTML or
 opens it in a browser to POST to the SP.
 
-Usage: ${BIN} response [options]
+Usage: ${BIN} [--profile <name>] response [options]
 
 Options:
-  -c, --config <path>           Config file (default: .saml-response-config.ts)
+  -c, --config <path>           Config file (default: ${paths.responseConfig})
   -o, --output <type>           xml | html | encoded | browser (default: browser)
   -d, --destination <url>       Override SP ACS URL
   -n, --name-id <value>         Override subject NameID
@@ -31,12 +34,14 @@ Options:
       --sign-assertion          Force signAssertion=true
   -h, --help                    Show this help
 `;
+}
 
-export async function run(argv: string[]) {
+export async function run(argv: string[], ctx: CommandContext) {
+    const paths = getProfilePaths(ctx.profile);
     const { values } = parseArgs({
         args: argv,
         options: {
-            config: { type: "string", short: "c", default: ".saml-response-config.ts" },
+            config: { type: "string", short: "c" },
             output: { type: "string", short: "o", default: "browser" },
             destination: { type: "string", short: "d" },
             "name-id": { type: "string", short: "n" },
@@ -52,17 +57,19 @@ export async function run(argv: string[]) {
     });
 
     if (values.help) {
-        console.log(HELP);
+        console.log(renderHelp(ctx.profile));
         process.exit(0);
     }
 
+    const configPath = (values.config as string | undefined) ?? paths.responseConfig;
+
     let config: SAMLResponseConfig;
     try {
-        config = await loadResponseConfig(values.config as string);
+        config = await loadResponseConfig(configPath);
     } catch (err) {
         if (err instanceof ResponseConfigNotFoundError) {
             console.error(`✖ ${err.message}`);
-            console.error(`  Generate one with: ${BIN} init`);
+            console.error(`  Generate one with: ${BIN} ${profileFlagPrefix(ctx.profile)}init`);
         } else {
             console.error(`✖ ${(err as Error).message}`);
         }

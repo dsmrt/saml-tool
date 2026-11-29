@@ -11,25 +11,27 @@ import {
 } from "../../lib/saml-response-lib";
 import receiverHtml from "../../src/index.html";
 import { BIN } from "../util";
+import { getProfilePaths, profileFlagPrefix, type CommandContext } from "../profiles";
 
 let latestMessage: DecodedSAMLMessage | null = null;
 
-let RESPONSE_CONFIG_PATH = process.env.SAML_RESPONSE_CONFIG ?? ".saml-response-config.ts";
-
-const HELP = `
+function renderHelp(profile: string): string {
+  const paths = getProfilePaths(profile);
+  return `
 SAML Receiver
 
 Starts a local server that receives and decodes SAML messages, with a web UI
 for inspecting them and answering AuthnRequests (SP-initiated login).
 
-Usage: ${BIN} receiver [options]
+Usage: ${BIN} [--profile <name>] receiver [options]
 
 Options:
   -p, --port <n>                Port to listen on (default: $PORT or 3000)
   -c, --config <path>           Response config for answering AuthnRequests
-                                (default: $SAML_RESPONSE_CONFIG or .saml-response-config.ts)
+                                (default: $SAML_RESPONSE_CONFIG or ${paths.responseConfig})
   -h, --help                    Show this help
 `;
+}
 
 /** The latest message as an AuthnRequest we can answer, or null. */
 function latestAuthnRequest(): ReceivedAuthnRequest | null {
@@ -52,7 +54,8 @@ function htmlError(message: string, status: number): Response {
   );
 }
 
-export async function run(argv: string[]) {
+export async function run(argv: string[], ctx: CommandContext) {
+  const profilePaths = getProfilePaths(ctx.profile);
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -64,10 +67,15 @@ export async function run(argv: string[]) {
   });
 
   if (values.help) {
-    console.log(HELP);
+    console.log(renderHelp(ctx.profile));
     process.exit(0);
   }
-  if (values.config) RESPONSE_CONFIG_PATH = values.config;
+
+  const responseConfigPath =
+    (values.config as string | undefined) ??
+    (ctx.explicitProfile ? profilePaths.responseConfig : process.env.SAML_RESPONSE_CONFIG) ??
+    profilePaths.responseConfig;
+  const initCommand = `${BIN} ${profileFlagPrefix(ctx.profile)}init`;
 
   console.log("🚀 Starting SAML Receiver Server...\n");
 
@@ -195,7 +203,8 @@ export async function run(argv: string[]) {
         GET: async () => {
           const request = latestAuthnRequest();
           if (!request) return Response.json(null);
-          return Response.json(await previewSpInitiatedResponse(request, RESPONSE_CONFIG_PATH));
+          const preview = await previewSpInitiatedResponse(request, responseConfigPath);
+          return Response.json({ ...preview, initCommand });
         },
       },
 
@@ -217,7 +226,7 @@ export async function run(argv: string[]) {
           }
 
           try {
-            const { config } = planSpInitiatedResponse(await loadResponseConfig(RESPONSE_CONFIG_PATH), request);
+            const { config } = planSpInitiatedResponse(await loadResponseConfig(responseConfigPath), request);
             const { xml, responseId } = buildAndSignResponse(config);
 
             console.log("\n📤 Sending SAML Response (SP-initiated)");
@@ -241,10 +250,12 @@ export async function run(argv: string[]) {
     development: Bun.isStandaloneExecutable ? false : { hmr: true },
   });
 
+  const prefix = profileFlagPrefix(ctx.profile);
   console.log(`✅ SAML Receiver running at http://localhost:${server.port}`);
+  console.log(`   Profile: ${ctx.profile} (${responseConfigPath})`);
   console.log(`\n📍 Send SAML messages to: http://localhost:${server.port}/receive`);
   console.log(`\nExample commands:`);
-  console.log(`  ${BIN} authn -d http://localhost:${server.port}/receive`);
-  console.log(`  ${BIN} authn -d http://localhost:${server.port}/receive -b GET`);
-  console.log(`  ${BIN} authn -d http://localhost:${server.port}/receive -r "https://example.com/return"\n`);
+  console.log(`  ${BIN} ${prefix}authn -d http://localhost:${server.port}/receive`);
+  console.log(`  ${BIN} ${prefix}authn -d http://localhost:${server.port}/receive -b GET`);
+  console.log(`  ${BIN} ${prefix}authn -d http://localhost:${server.port}/receive -r "https://example.com/return"\n`);
 }

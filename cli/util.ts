@@ -1,30 +1,34 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SAMLConfig } from "../lib/saml-config";
 import { config as exampleConfig } from "../examples/example-config";
+import { DEFAULT_PROFILE, getProfilePaths } from "./profiles";
 
 /** Name of the CLI as users invoke it, used in help text. */
 export const BIN = "saml-tool";
 
-export const DEFAULT_SAML_CONFIG_PATH = ".saml-config.ts";
-
 /**
- * Load an SP-side SAML config from the user's working directory.
+ * Load an SP-side SAML config from an explicit path or the active profile.
  *
  * Configs are always loaded at runtime (never bundled), so a compiled binary
- * picks up whatever config sits next to where it's run. With no explicit path
- * and no `.saml-config.ts` present, falls back to the example config.
+ * picks up the user's profile config from ~/.saml-tool/profiles/<profile>/.
+ * With no explicit path and no profile config present, falls back to the
+ * built-in example defaults.
  */
-export async function loadSamlConfig(path?: string): Promise<SAMLConfig> {
-  const abs = resolve(path ?? DEFAULT_SAML_CONFIG_PATH);
+export async function loadSamlConfig(
+  path?: string,
+  profile: string = DEFAULT_PROFILE,
+): Promise<SAMLConfig> {
+  const profilePaths = getProfilePaths(profile);
+  const abs = resolve(path ?? profilePaths.samlConfig);
   if (!existsSync(abs)) {
     if (path) throw new Error(`Config not found at ${abs}`);
-    console.error(`ℹ No ${DEFAULT_SAML_CONFIG_PATH} in ${process.cwd()}; using example defaults.`);
+    console.error(`ℹ No saml-config.ts in profile '${profilePaths.name}' (${abs}); using example defaults.`);
     return structuredClone(exampleConfig);
   }
-  const mod = await import(abs);
+  const mod = await import(`${abs}?v=${statSync(abs).mtimeMs}`);
   const config: SAMLConfig | undefined = mod.defaultConfig ?? mod.default ?? mod.config;
   if (!config) throw new Error(`${abs} must export 'defaultConfig' (or default / config).`);
   return structuredClone(config);

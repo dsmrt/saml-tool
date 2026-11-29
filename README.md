@@ -65,61 +65,39 @@ bun run authn:get -d https://idp.example.com/sso
 bun run authn:xml
 ```
 
-## Configuration
+## Configuration & Profiles
 
-### Default Configuration
-
-Create a `.saml-config.ts` file (gitignored) for your test site configurations:
-
-```typescript
-import type { SAMLConfig } from "./saml-config";
-
-export const defaultConfig: SAMLConfig = {
-  sp: {
-    entityId: "http://localhost:3000/metadata",
-    assertionConsumerServiceURL: "http://localhost:3000/acs",
-    nameIDFormat: "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress",
-  },
-  idp: {
-    ssoUrl: "https://idp.example.com/sso",
-    entityId: "https://idp.example.com/metadata",
-  },
-  request: {
-    binding: "POST",
-    forceAuthn: false,
-    isPassive: false,
-  },
-};
-```
-
-The `.saml-config.ts` file is gitignored by default, so you can safely add your test site URLs without committing them to the repository. The `saml-config.ts` file contains only the TypeScript interface definition.
-
-### Custom Configuration File
-
-Create a custom config file (e.g., `my-config.ts`) based on `examples/example-config.ts`:
-
-```typescript
-import type { SAMLConfig } from "./saml-config";
-
-export const config: SAMLConfig = {
-  sp: {
-    entityId: "https://my-app.com/metadata",
-    assertionConsumerServiceURL: "https://my-app.com/saml/acs",
-  },
-  idp: {
-    ssoUrl: "https://my-idp.com/sso",
-    entityId: "https://my-idp.com/metadata",
-  },
-  request: {
-    binding: "POST",
-  },
-};
-```
-
-Then use it:
+Configs and signing certificates live under `~/.saml-tool/profiles/<name>/` (override the root directory with `SAML_TOOL_HOME`). By default, commands target the `default` profile, and you can switch profiles with `--profile <name>` (or `SAML_TOOL_PROFILE`):
 
 ```bash
-bun cli/index.ts authn -c my-config.ts
+# Scaffold the default profile (~/.saml-tool/profiles/default/)
+saml-tool init
+
+# Scaffold a named profile (~/.saml-tool/profiles/project-a/)
+saml-tool --profile project-a init
+
+# Run commands against that profile
+saml-tool --profile project-a receiver
+saml-tool --profile project-a response
+saml-tool --profile project-a authn
+saml-tool --profile project-a metadata idp --sso-url http://localhost:3000/receive
+
+# List, inspect, or remove profiles
+saml-tool profiles
+saml-tool profiles path project-a
+saml-tool profiles rm project-a
+```
+
+Each profile directory holds:
+- `response-config.ts` — IdP response config used by `response`, `receiver`, and `metadata idp`
+- `saml-config.ts` — SP config used by `authn` and `metadata sp`
+- `certs/` — self-signed signing certificates and private keys
+
+You can still pass `-c, --config <path>` to any command to load a one-off config file from anywhere on disk:
+
+```bash
+saml-tool authn -c my-config.ts
+saml-tool response -c my-response-config.ts
 ```
 
 ## CLI Options
@@ -242,22 +220,21 @@ bun run authn:xml
 saml-tool/
 ├── cli/
 │   ├── index.ts            # CLI entry point / subcommand dispatcher (`saml-tool`)
+│   ├── profiles.ts         # Home config (~/.saml-tool) & profile path resolution
 │   ├── util.ts             # Shared helpers (config loading, opening the browser)
-│   └── commands/           # authn, response, init, metadata, receiver
+│   └── commands/           # authn, response, init, metadata, receiver, profiles
 ├── lib/                    # SAML libraries (encode, decode, sign, metadata) + tests
 │   ├── saml-config.ts      # SP config interface
 │   └── response-config.ts  # IdP response config interface
 ├── src/                    # Receiver web UI (React + Tailwind + shadcn/ui)
 ├── examples/
 │   └── example-config.ts   # Example custom configuration
-├── scripts/
-│   ├── build.ts            # Compiles standalone executables into dist/
-│   └── test-receiver.ts    # Sends a test message to a running receiver
-├── .saml-config.ts         # Your SP config values (gitignored)
-└── .saml-response-config.ts # Your IdP response config (gitignored, `saml-tool init`)
+└── scripts/
+    ├── build.ts            # Compiles standalone executables into dist/
+    └── test-receiver.ts    # Sends a test message to a running receiver
 ```
 
-Config files are loaded from the directory you run the CLI in, never bundled into the binary.
+Config files are loaded at runtime from `~/.saml-tool/profiles/<name>/` (never bundled into the binary).
 
 ## Building a Standalone Binary
 
