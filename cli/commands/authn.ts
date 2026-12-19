@@ -165,7 +165,7 @@ Examples:
   let signing: SigningKey | undefined;
   try {
     const sign = signFlag(values, config);
-    const material = loadSpSigningMaterial(config, values.config, ctx.profile);
+    const material = await loadSpSigningMaterial(config, values.config, ctx.profile);
     if (sign === true && !material) {
       throw new Error("--sign needs the SP's certificate and key: run `saml-tool init`, or set sp.certificatePath and sp.privateKeyPath.");
     }

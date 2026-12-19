@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -57,26 +57,26 @@ export interface SigningMaterial {
  * relative to it), else the profile's certs/idp-cert.pem and idp-key.pem that
  * `saml-tool init` generates. Undefined when there are none.
  */
-export function loadSpSigningMaterial(
+export async function loadSpSigningMaterial(
   config: SAMLConfig | undefined,
   configPath: string | undefined,
   profile: string,
-): SigningMaterial | undefined {
+): Promise<SigningMaterial | undefined> {
   const paths = getProfilePaths(profile);
   const base = dirname(resolve(configPath ?? paths.samlConfig));
   const at = (p: string) => (isAbsolute(p) ? p : resolve(base, p));
-  const read = (p: string) => readFileSync(at(p), "utf8");
+  const read = (p: string) => Bun.file(at(p)).text();
   const sp = config?.sp;
   if (sp?.certificate || sp?.certificatePath || sp?.privateKey || sp?.privateKeyPath) {
-    const certificate = sp.certificate ?? (sp.certificatePath ? read(sp.certificatePath) : undefined);
-    const privateKey = sp.privateKey ?? (sp.privateKeyPath ? read(sp.privateKeyPath) : undefined);
+    const certificate = sp.certificate ?? (sp.certificatePath ? await read(sp.certificatePath) : undefined);
+    const privateKey = sp.privateKey ?? (sp.privateKeyPath ? await read(sp.privateKeyPath) : undefined);
     if (!certificate || !privateKey) throw new Error("saml-config.ts sets only one of the SP's certificate and private key; set both.");
     return { certificate, privateKey, source: sp.certificatePath ? at(sp.certificatePath) : "saml-config.ts" };
   }
-  const certPath = join(paths.certDir, "idp-cert.pem");
-  const keyPath = join(paths.certDir, "idp-key.pem");
-  if (!existsSync(certPath) || !existsSync(keyPath)) return undefined;
-  return { certificate: readFileSync(certPath, "utf8"), privateKey: readFileSync(keyPath, "utf8"), source: certPath };
+  const certFile = Bun.file(join(paths.certDir, "idp-cert.pem"));
+  const keyFile = Bun.file(join(paths.certDir, "idp-key.pem"));
+  if (!(await certFile.exists()) || !(await keyFile.exists())) return undefined;
+  return { certificate: await certFile.text(), privateKey: await keyFile.text(), source: certFile.name! };
 }
 
 /** Open a URL or file with the platform's default handler. */

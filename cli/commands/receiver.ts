@@ -131,7 +131,7 @@ export async function run(argv: string[], ctx: CommandContext) {
     idpMetadata: values["idp-metadata"] ?? spConfig?.idp.metadata,
     nameIdFormat: spConfig?.sp.nameIDFormat,
     sloUrl: values["slo-url"] ?? spConfig?.sp.sloUrl,
-    signing: loadSpSigningMaterial(spConfig, values["sp-config"], ctx.profile),
+    signing: await loadSpSigningMaterial(spConfig, values["sp-config"], ctx.profile),
     sign: signFlag(values, spConfig),
     forceAuthn: spConfig?.request.forceAuthn,
     isPassive: spConfig?.request.isPassive,

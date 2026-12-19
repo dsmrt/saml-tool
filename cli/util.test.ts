@@ -23,29 +23,29 @@ afterEach(() => {
 });
 
 describe("loadSpSigningMaterial", () => {
-  test("is undefined when the profile has no cert", () => {
-    expect(loadSpSigningMaterial(undefined, undefined, "default")).toBeUndefined();
+  test("is undefined when the profile has no cert", async () => {
+    expect(await loadSpSigningMaterial(undefined, undefined, "default")).toBeUndefined();
   });
 
-  test("defaults to the profile's certs that init generates", () => {
+  test("defaults to the profile's certs that init generates", async () => {
     const { certDir } = getProfilePaths("default");
     mkdirSync(certDir, { recursive: true });
     writeFileSync(join(certDir, "idp-cert.pem"), SP.certificate);
     writeFileSync(join(certDir, "idp-key.pem"), SP.privateKey);
-    expect(loadSpSigningMaterial(undefined, undefined, "default")).toMatchObject({
+    expect(await loadSpSigningMaterial(undefined, undefined, "default")).toMatchObject({
       certificate: SP.certificate,
       privateKey: SP.privateKey,
     });
   });
 
-  test("reads paths in saml-config.ts relative to it, and refuses only one of the pair", () => {
+  test("reads paths in saml-config.ts relative to it, and refuses only one of the pair", async () => {
     const configPath = join(home, "cfg", "saml-config.ts");
     mkdirSync(join(home, "cfg", "keys"), { recursive: true });
     writeFileSync(join(home, "cfg", "keys", "c.pem"), SP.certificate);
     writeFileSync(join(home, "cfg", "keys", "k.pem"), SP.privateKey);
     const config = { ...exampleConfig, sp: { ...exampleConfig.sp, certificatePath: "keys/c.pem", privateKeyPath: "keys/k.pem" } };
-    expect(loadSpSigningMaterial(config, configPath, "default")?.privateKey).toBe(SP.privateKey);
+    expect((await loadSpSigningMaterial(config, configPath, "default"))?.privateKey).toBe(SP.privateKey);
     const half = { ...exampleConfig, sp: { ...exampleConfig.sp, certificatePath: "keys/c.pem" } };
-    expect(() => loadSpSigningMaterial(half, configPath, "default")).toThrow(/both/);
+    await expect(loadSpSigningMaterial(half, configPath, "default")).rejects.toThrow(/both/);
   });
 });

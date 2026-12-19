@@ -76,7 +76,7 @@ export async function run(argv: string[], ctx: CommandContext) {
       })();
 
     const sign = signFlag(values, config);
-    const material = loadSpSigningMaterial(config, values.config, ctx.profile);
+    const material = await loadSpSigningMaterial(config, values.config, ctx.profile);
     if (sign === true && !material) throw new Error("--sign needs the SP's certificate and key: run `saml-tool init`.");
     const signing = sign === false ? undefined : sign === true || idp?.wantAuthnRequestsSigned ? material : undefined;
 
