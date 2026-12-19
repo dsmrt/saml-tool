@@ -2,6 +2,7 @@
  * The receiver's Service Provider: its own settings, the IdP it trusts (from
  * metadata), and verification of what that IdP sends back.
  */
+import { buildSpMetadata } from "./metadata-lib";
 import { bindingUri, endpointFor, loadIdpMetadata, type IdpDescriptor } from "./idp-metadata";
 import { encodeOutgoing, type Binding, type OutgoingMessage } from "./outgoing";
 import { RequestTracker } from "./request-tracker";
@@ -21,6 +22,12 @@ export interface SpSettings {
   nameIdFormat?: string;
   forceAuthn?: boolean;
   isPassive?: boolean;
+  /** Where the IdP sends logout messages (default: the ACS URL). */
+  sloUrl?: string;
+  /** The SP's signing certificate and key (PEM), when it has them. */
+  signing?: { certificate: string; privateKey: string };
+  /** Sign AuthnRequests and LogoutRequests (needs `signing`). */
+  sign?: boolean;
   /** How long a sent request's ID is awaited, in ms (default 15 minutes). */
   requestTtlMs?: number;
 }
@@ -49,6 +56,24 @@ export class ServiceProvider {
 
   constructor(readonly settings: SpSettings) {
     this.requests = new RequestTracker(settings.requestTtlMs);
+  }
+
+  get sloUrl(): string {
+    return this.settings.sloUrl ?? this.settings.acsUrl;
+  }
+
+  /** This SP's own metadata, for the IdP. */
+  metadata(): string {
+    const { settings } = this;
+    return buildSpMetadata({
+      entityId: settings.entityId,
+      assertionConsumerServiceURL: settings.acsUrl,
+      sloUrl: this.sloUrl,
+      authnRequestsSigned: Boolean(settings.sign && settings.signing),
+      wantAssertionsSigned: true,
+      nameIdFormats: settings.nameIdFormat ? [settings.nameIdFormat] : undefined,
+      keys: settings.signing ? [{ use: "signing", certificate: settings.signing.certificate }] : undefined,
+    });
   }
 
   /** The IdP's metadata, or an error naming what's missing. */

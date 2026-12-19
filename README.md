@@ -190,6 +190,19 @@ Requests sent with `saml-tool authn` come from another process, so the
 receiver doesn't know their IDs: sign on from the receiver to have
 `InResponseTo` checked.
 
+### SP metadata
+
+The receiver serves its own SP metadata at `/metadata`, so the default SP
+entityID (`http://localhost:3000/metadata`) resolves. It lists the ACS URL,
+the SLO URL (`--slo-url`, else the ACS URL: the receiver takes both),
+`AuthnRequestsSigned` (true when request signing is on), and the signing
+certificate when there is one: `sp.certificatePath` / `sp.privateKeyPath` in
+`saml-config.ts`, else the profile's `certs/idp-cert.pem` from `saml-tool init`.
+
+```bash
+curl http://localhost:3000/metadata
+```
+
 Check ids are stable, so a failure reads the same wherever it's reported.
 Every field is read from the element the signature covered,
 so signature wrapping (XSW) is rejected. Encrypted assertions aren't supported.

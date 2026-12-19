@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { ServiceProvider } from "./service-provider";
 import { idpMetadataFile } from "../test/fixtures/metadata";
+import { SP } from "../test/fixtures/keys";
+import { stripPemHeaders } from "./metadata-lib";
+import { Namespace, childElements, parseXml } from "./xml";
 import { ACS_URL, SP_ENTITY_ID, signedResponse } from "../test/fixtures/responses";
 
 describe("ServiceProvider.verifyResponse", () => {
@@ -65,5 +68,40 @@ describe("SP-initiated sign-on and InResponseTo", () => {
     const tampered = signedResponse({ inResponseTo: id }).replace(">ada@example.com</saml:NameID>", ">eve@example.com</saml:NameID>");
     expect((await provider.receiveResponse(tampered)).outcome).toBe("rejected");
     expect(provider.requests.awaits(id)).toBe(false);
+  });
+});
+
+describe("SP metadata", () => {
+  const read = (xml: string) => parseXml(xml).documentElement;
+
+  test("names the ACS and SLO URLs, and is in the metadata namespace", () => {
+    const sp = new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, sloUrl: "http://localhost:3000/slo" });
+    const root = read(sp.metadata());
+    expect(root.namespaceURI).toBe(Namespace.METADATA);
+    expect(root.getAttribute("entityID")).toBe(SP_ENTITY_ID);
+    const [descriptor] = childElements(root, Namespace.METADATA, "SPSSODescriptor");
+    expect(descriptor!.getAttribute("AuthnRequestsSigned")).toBe("false");
+    expect(childElements(descriptor!, Namespace.METADATA, "AssertionConsumerService")[0]!.getAttribute("Location")).toBe(ACS_URL);
+    expect(childElements(descriptor!, Namespace.METADATA, "SingleLogoutService").map((e) => e.getAttribute("Location"))).toContain(
+      "http://localhost:3000/slo",
+    );
+    expect(childElements(descriptor!, Namespace.METADATA, "KeyDescriptor")).toEqual([]);
+  });
+
+  test("the SLO URL defaults to the ACS URL", () => {
+    expect(new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL }).sloUrl).toBe(ACS_URL);
+  });
+
+  test("carries the signing certificate, and AuthnRequestsSigned when signing is on", () => {
+    const signing = { certificate: SP.certificate, privateKey: SP.privateKey };
+    const unsigned = read(new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, signing }).metadata());
+    const [descriptor] = childElements(unsigned, Namespace.METADATA, "SPSSODescriptor");
+    expect(descriptor!.getAttribute("AuthnRequestsSigned")).toBe("false");
+    const [key] = childElements(descriptor!, Namespace.METADATA, "KeyDescriptor");
+    expect(key!.getAttribute("use")).toBe("signing");
+    expect(key!.textContent!.replace(/\s+/g, "")).toBe(stripPemHeaders(SP.certificate));
+
+    const signed = read(new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, signing, sign: true }).metadata());
+    expect(childElements(signed, Namespace.METADATA, "SPSSODescriptor")[0]!.getAttribute("AuthnRequestsSigned")).toBe("true");
   });
 });

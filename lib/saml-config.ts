@@ -36,6 +36,17 @@ export interface SAMLConfig {
         entityId: string;
         assertionConsumerServiceURL: string;
         nameIDFormat?: string;
+        /** Single Logout URL (default: the ACS URL; the receiver takes both). */
+        sloUrl?: string;
+        /**
+         * PEM cert/key the SP signs requests with, inline or as paths (relative
+         * to this file). Default: the profile's certs/idp-cert.pem and
+         * certs/idp-key.pem, which `saml-tool init` generates.
+         */
+        certificate?: string;
+        privateKey?: string;
+        certificatePath?: string;
+        privateKeyPath?: string;
     };
 
     // Identity Provider (IdP) configuration
