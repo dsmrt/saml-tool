@@ -274,6 +274,23 @@ saml-tool verify logout --idp-metadata "$MD" --slo http://localhost:3000/receive
   --in-response-to "$LOGOUT_ID" --input -
 ```
 
+### How the verifier is proven
+
+`bun test` runs the verifier's controls (`test/controls.test.ts`):
+
+- **Negative controls**, each REJECTED for the right check id: unsigned; signed
+  with another key; tampered after signing; RSA-SHA1 or a SHA-1 digest; an
+  XPath transform; signature wrapping (the assertion moved, a duplicate ID, a
+  dangling reference, a wrapper root); DOCTYPE, XXE and billion laughs;
+  expired or not yet valid; wrong audience, Recipient, Destination or Issuer;
+  a status other than Success; an unsolicited or replayed `InResponseTo`.
+- **Positive controls**, ACCEPTED: Responses signed by saml-tool's own IdP
+  side (Response, Assertion, or both), and one signed by `xmlsec1` when it's
+  installed (skipped otherwise).
+- **End to end** (`test/e2e.test.ts`): one receiver plays the IdP and answers
+  another receiver playing the SP, over HTTP on both bindings, and the SP
+  comes back ACCEPTED; a replay is refused.
+
 Check ids are stable, so a failure reads the same wherever it's reported.
 Every field is read from the element the signature covered,
 so signature wrapping (XSW) is rejected. Encrypted assertions aren't supported.
