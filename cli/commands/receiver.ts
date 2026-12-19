@@ -251,7 +251,7 @@ export async function run(argv: string[], ctx: CommandContext) {
 
       // This SP's metadata, so the default entityID (http://localhost:<port>/metadata) resolves.
       "/metadata": {
-        GET: () => new Response(sp.metadata(), { headers: { "Content-Type": "application/samlmetadata+xml; charset=utf-8" } }),
+        GET: async () => new Response(await sp.metadata(), { headers: { "Content-Type": "application/samlmetadata+xml; charset=utf-8" } }),
       },
 
       // SP-initiated sign-on: build an AuthnRequest, remember its ID, send the browser to the IdP.
@@ -280,6 +280,7 @@ export async function run(argv: string[], ctx: CommandContext) {
           } catch (error) {
             idpError = (error as Error).message;
           }
+          const signing = await sp.requestSigning();
           return Response.json({
             // Never the private key.
             settings: {
@@ -287,7 +288,8 @@ export async function run(argv: string[], ctx: CommandContext) {
               acsUrl: sp.settings.acsUrl,
               sloUrl: sp.sloUrl,
               idpMetadata: sp.settings.idpMetadata,
-              sign: Boolean(sp.settings.sign && sp.settings.signing),
+              sign: signing.signs,
+              signReason: signing.reason,
               hasCertificate: Boolean(sp.settings.signing),
             },
             idp,

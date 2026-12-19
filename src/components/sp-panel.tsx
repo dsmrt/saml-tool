@@ -12,7 +12,7 @@ interface Endpoint {
 }
 
 export interface SpState {
-  settings: { entityId: string; acsUrl: string; sloUrl?: string; idpMetadata?: string; sign?: boolean };
+  settings: { entityId: string; acsUrl: string; sloUrl?: string; idpMetadata?: string; sign?: boolean; signReason?: string };
   idp: {
     entityId: string;
     ssoEndpoints: Endpoint[];

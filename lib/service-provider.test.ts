@@ -125,9 +125,9 @@ describe("SP-initiated sign-on and InResponseTo", () => {
 describe("SP metadata", () => {
   const read = (xml: string) => parseXml(xml).documentElement;
 
-  test("names the ACS and SLO URLs, and is in the metadata namespace", () => {
+  test("names the ACS and SLO URLs, and is in the metadata namespace", async () => {
     const sp = new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, sloUrl: "http://localhost:3000/slo" });
-    const root = read(sp.metadata());
+    const root = read(await sp.metadata());
     expect(root.namespaceURI).toBe(Namespace.METADATA);
     expect(root.getAttribute("entityID")).toBe(SP_ENTITY_ID);
     const [descriptor] = childElements(root, Namespace.METADATA, "SPSSODescriptor");
@@ -143,17 +143,27 @@ describe("SP metadata", () => {
     expect(new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL }).sloUrl).toBe(ACS_URL);
   });
 
-  test("carries the signing certificate, and AuthnRequestsSigned when signing is on", () => {
+  test("carries the signing certificate, and AuthnRequestsSigned when signing is on", async () => {
     const signing = { certificate: SP.certificate, privateKey: SP.privateKey };
-    const unsigned = read(new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, signing }).metadata());
+    const unsigned = read(await new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, signing }).metadata());
     const [descriptor] = childElements(unsigned, Namespace.METADATA, "SPSSODescriptor");
     expect(descriptor!.getAttribute("AuthnRequestsSigned")).toBe("false");
     const [key] = childElements(descriptor!, Namespace.METADATA, "KeyDescriptor");
     expect(key!.getAttribute("use")).toBe("signing");
     expect(key!.textContent!.replace(/\s+/g, "")).toBe(stripPemHeaders(SP.certificate));
 
-    const signed = read(new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, signing, sign: true }).metadata());
+    const signed = read(await new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, signing, sign: true }).metadata());
     expect(childElements(signed, Namespace.METADATA, "SPSSODescriptor")[0]!.getAttribute("AuthnRequestsSigned")).toBe("true");
+  });
+
+  test("AuthnRequestsSigned is true when signing follows an IdP that sets WantAuthnRequestsSigned", async () => {
+    const signing = { certificate: SP.certificate, privateKey: SP.privateKey };
+    const sp = new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, signing, idpMetadata: await idpMetadataFile({ wantAuthnRequestsSigned: true }) });
+    const descriptor = childElements(read(await sp.metadata()), Namespace.METADATA, "SPSSODescriptor")[0]!;
+    expect(descriptor.getAttribute("AuthnRequestsSigned")).toBe("true");
+    expect(await sp.requestSigning()).toEqual({ signs: true, reason: "the IdP's metadata sets WantAuthnRequestsSigned" });
+    // ...and requests really are signed, so metadata and behaviour agree.
+    expect(sp.signingKeyFor(await sp.idp())).toBeDefined();
   });
 });
 

@@ -78,14 +78,34 @@ export class ServiceProvider {
     return this.settings.sloUrl ?? this.settings.acsUrl;
   }
 
-  /** This SP's own metadata, for the IdP. */
-  metadata(): string {
+  /**
+   * Whether this SP signs its requests, worked out as signingKeyFor does
+   * (the IdP's WantAuthnRequestsSigned counts when `sign` is unset), and why.
+   */
+  async requestSigning(): Promise<{ signs: boolean; reason: string }> {
+    const { sign, signing } = this.settings;
+    if (!signing) return { signs: false, reason: sign ? "signing is on, but the SP has no certificate and key" : "the SP has no certificate and key" };
+    if (sign !== undefined) return { signs: sign, reason: sign ? "signing is on (--sign / request.sign)" : "signing is off (--no-sign / request.sign)" };
+    let idp: IdpDescriptor | undefined;
+    try {
+      idp = await this.idp();
+    } catch {
+      return { signs: false, reason: "as the IdP asks, but its metadata couldn't be loaded" };
+    }
+    if (!idp) return { signs: false, reason: "as the IdP asks, but there's no IdP metadata" };
+    return idp.wantAuthnRequestsSigned
+      ? { signs: true, reason: "the IdP's metadata sets WantAuthnRequestsSigned" }
+      : { signs: false, reason: "the IdP's metadata doesn't set WantAuthnRequestsSigned" };
+  }
+
+  /** This SP's own metadata, for the IdP. AuthnRequestsSigned says what requests will actually be. */
+  async metadata(): Promise<string> {
     const { settings } = this;
     return buildSpMetadata({
       entityId: settings.entityId,
       assertionConsumerServiceURL: settings.acsUrl,
       sloUrl: this.sloUrl,
-      authnRequestsSigned: Boolean(settings.sign && settings.signing),
+      authnRequestsSigned: (await this.requestSigning()).signs,
       wantAssertionsSigned: true,
       nameIdFormats: settings.nameIdFormat ? [settings.nameIdFormat] : undefined,
       keys: settings.signing ? [{ use: "signing", certificate: settings.signing.certificate }] : undefined,
