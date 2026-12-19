@@ -7,6 +7,7 @@ import { CopyButton } from "@/components/copy-button";
 import { CommandExamples } from "@/components/command-examples";
 import { MessageView } from "@/components/message-view";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { SpPanel } from "@/components/sp-panel";
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -72,6 +73,7 @@ export function App() {
             </CardContent>
           </Card>
 
+          <SpPanel refreshKey={message} />
           {message ? <MessageView message={message} /> : <EmptyState />}
           <CommandExamples endpoint={endpoint} />
         </main>

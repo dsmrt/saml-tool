@@ -2,9 +2,13 @@
  * The receiver's Service Provider: its own settings, the IdP it trusts (from
  * metadata), and verification of what that IdP sends back.
  */
-import { loadIdpMetadata, type IdpDescriptor } from "./idp-metadata";
+import { bindingUri, endpointFor, loadIdpMetadata, type IdpDescriptor } from "./idp-metadata";
+import { encodeOutgoing, type Binding, type OutgoingMessage } from "./outgoing";
+import { RequestTracker } from "./request-tracker";
 import type { DecodedSAMLMessage } from "./saml-decoder";
+import { buildAuthnRequest, generateRequestId } from "./saml-lib";
 import { verifySamlResponse, type ResponseVerification } from "./sp-verifier";
+import { parseXml } from "./xml";
 
 export interface SpSettings {
   /** The SP's entityID (the Audience it expects). */
@@ -13,6 +17,18 @@ export interface SpSettings {
   acsUrl: string;
   /** IdP metadata URL or file. Without it, nothing can be verified. */
   idpMetadata?: string;
+  /** NameIDPolicy/@Format for AuthnRequests. */
+  nameIdFormat?: string;
+  forceAuthn?: boolean;
+  isPassive?: boolean;
+  /** How long a sent request's ID is awaited, in ms (default 15 minutes). */
+  requestTtlMs?: number;
+}
+
+/** What the SP remembers about an AuthnRequest it sent. */
+export interface SentRequest {
+  readonly binding: Binding;
+  readonly relayState?: string;
 }
 
 /** Why a message wasn't verified at all. */
@@ -28,8 +44,55 @@ export interface ReceivedMessage extends DecodedSAMLMessage {
 
 export class ServiceProvider {
   private idpCache?: Promise<IdpDescriptor>;
+  /** AuthnRequests sent and not yet answered. */
+  readonly requests: RequestTracker<SentRequest>;
 
-  constructor(readonly settings: SpSettings) {}
+  constructor(readonly settings: SpSettings) {
+    this.requests = new RequestTracker(settings.requestTtlMs);
+  }
+
+  /** The IdP's metadata, or an error naming what's missing. */
+  async requireIdp(): Promise<IdpDescriptor> {
+    const pending = this.idp();
+    if (!pending) throw new Error("No IdP metadata: start the receiver with --idp-metadata <url|file>.");
+    return pending;
+  }
+
+  /**
+   * Builds an AuthnRequest to the IdP's SSO endpoint for `binding` and
+   * remembers its ID, so the Response can be checked against it.
+   */
+  async startLogin(binding: Binding, relayState?: string): Promise<OutgoingMessage> {
+    const idp = await this.requireIdp();
+    const endpoint = endpointFor(idp.ssoEndpoints, binding);
+    if (!endpoint) throw new Error(`The IdP advertises no SingleSignOnService for ${bindingUri(binding)}.`);
+    const id = generateRequestId();
+    const xml = buildAuthnRequest(
+      {
+        sp: { entityId: this.settings.entityId, assertionConsumerServiceURL: this.settings.acsUrl, nameIDFormat: this.settings.nameIdFormat },
+        idp: { entityId: idp.entityId, ssoUrl: endpoint.location },
+        request: { binding, forceAuthn: this.settings.forceAuthn, isPassive: this.settings.isPassive },
+      },
+      id,
+    );
+    const message = encodeOutgoing({ id, xml, binding, destination: endpoint.location, parameter: "SAMLRequest", relayState });
+    this.requests.remember(id, { binding, relayState });
+    return message;
+  }
+
+  /**
+   * Handles a Response at the ACS. One naming a request this SP isn't awaiting
+   * (never sent, already answered, or expired) is refused unread; one naming
+   * none is IdP-initiated and verified without that check. An awaited ID is
+   * answered once, whatever the verdict.
+   */
+  async receiveResponse(xml: string): Promise<ResponseVerification | NotVerified> {
+    const inResponseTo = rootInResponseTo(xml);
+    if (inResponseTo !== undefined) {
+      if (!this.requests.take(inResponseTo)) return unsolicited(inResponseTo);
+    }
+    return this.verifyResponse(xml, inResponseTo);
+  }
 
   /** The IdP's metadata, loaded once; `refresh` reloads it (e.g. after a key rotation). */
   idp(refresh = false): Promise<IdpDescriptor> | undefined {
@@ -62,4 +125,28 @@ export class ServiceProvider {
       inResponseTo,
     });
   }
+}
+
+/** The root element's InResponseTo (never an assertion's), or undefined. */
+export function rootInResponseTo(xml: string): string | undefined {
+  try {
+    return parseXml(xml).documentElement.getAttribute("InResponseTo") || undefined;
+  } catch {
+    return undefined; // verification reports why it can't be parsed
+  }
+}
+
+/** The verdict on a Response answering a request this SP isn't awaiting. */
+export function unsolicited(inResponseTo: string): ResponseVerification {
+  return {
+    outcome: "rejected",
+    inResponseTo,
+    checks: [
+      {
+        id: "response-in-response-to",
+        ok: false,
+        detail: `unsolicited: InResponseTo="${inResponseTo}" answers no AuthnRequest this SP is awaiting (never sent by this receiver, already answered, or expired); refused unread. Start sign-on from the receiver (/login) so it knows the request's ID.`,
+      },
+    ],
+  };
 }

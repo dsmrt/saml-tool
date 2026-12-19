@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { decodeSAMLMessage } from "../../lib/saml-decoder";
+import { autoPostHtml } from "../../lib/outgoing";
 import { ServiceProvider, type NotVerified, type ReceivedMessage } from "../../lib/service-provider";
 import type { ResponseVerification } from "../../lib/sp-verifier";
 import {
@@ -69,10 +70,10 @@ function latestAuthnRequest(): ReceivedAuthnRequest | null {
   };
 }
 
-function htmlError(message: string, status: number): Response {
+function htmlError(message: string, status: number, title = "Cannot send SAML Response"): Response {
   const escaped = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return new Response(
-    `<!DOCTYPE html><html><body style="font-family:system-ui;padding:2rem"><h1>Cannot send SAML Response</h1><p>${escaped}</p><p><a href="/">Back to the receiver</a></p></body></html>`,
+    `<!DOCTYPE html><html><body style="font-family:system-ui;padding:2rem"><h1>${title}</h1><p>${escaped}</p><p><a href="/">Back to the receiver</a></p></body></html>`,
     { status, headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }
@@ -110,6 +111,9 @@ export async function run(argv: string[], ctx: CommandContext) {
     entityId: values["sp-entity-id"] ?? spConfig?.sp.entityId ?? `http://localhost:${port}/metadata`,
     acsUrl: values["acs-url"] ?? spConfig?.sp.assertionConsumerServiceURL ?? `http://localhost:${port}/receive`,
     idpMetadata: values["idp-metadata"] ?? spConfig?.idp.metadata,
+    nameIdFormat: spConfig?.sp.nameIDFormat,
+    forceAuthn: spConfig?.request.forceAuthn,
+    isPassive: spConfig?.request.isPassive,
   });
 
   async function receive(req: Request, encoded: string | null, binding: "GET" | "POST", relayState?: string) {
@@ -122,7 +126,7 @@ export async function run(argv: string[], ctx: CommandContext) {
       console.log(`   ID: ${message.parsed.id || "Unknown"}`);
 
       if (message.parsed.messageType === "Response") {
-        message.verification = await sp.verifyResponse(message.xml);
+        message.verification = await sp.receiveResponse(message.xml);
         logVerification(message.verification);
       }
       latestMessage = message;
@@ -157,6 +161,43 @@ export async function run(argv: string[], ctx: CommandContext) {
             return typeof value === "string" && value !== "" ? value : null;
           };
           return receive(req, field("SAMLRequest") ?? field("SAMLResponse"), "POST", field("RelayState") ?? undefined);
+        },
+      },
+
+      // SP-initiated sign-on: build an AuthnRequest, remember its ID, send the browser to the IdP.
+      "/login": {
+        GET: async (req) => {
+          const url = new URL(req.url);
+          const binding = url.searchParams.get("binding") === "redirect" ? "GET" : "POST";
+          const relayState = url.searchParams.get("RelayState") ?? undefined;
+          try {
+            const message = await sp.startLogin(binding, relayState || undefined);
+            console.log(`\n📤 AuthnRequest ${message.id} via ${binding === "GET" ? "HTTP-Redirect" : "HTTP-POST"} to ${message.destination}`);
+            return message.url
+              ? Response.redirect(message.url, 302)
+              : new Response(autoPostHtml(message, "Signing on"), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+          } catch (error) {
+            return htmlError((error as Error).message, 502, "Cannot start sign-on");
+          }
+        },
+      },
+
+      // The SP's settings and the IdP it trusts, for the UI.
+      "/api/sp": {
+        GET: async () => {
+          let idp: unknown = null;
+          let idpError: string | undefined;
+          try {
+            idp = (await sp.idp()) ?? null;
+          } catch (error) {
+            idpError = (error as Error).message;
+          }
+          return Response.json({
+            settings: sp.settings,
+            idp,
+            idpError,
+            pendingRequests: sp.requests.list().map((p) => ({ id: p.id, issuedAt: new Date(p.issuedAt).toISOString(), ...p.info })),
+          });
         },
       },
 
@@ -229,6 +270,9 @@ export async function run(argv: string[], ctx: CommandContext) {
     (error) => console.error(`   ⚠️  IdP metadata: ${(error as Error).message}`),
   );
   console.log(`\n📍 Send SAML messages to: http://localhost:${server.port}/receive`);
+  if (sp.settings.idpMetadata) {
+    console.log(`🔑 Sign on (SP-initiated): http://localhost:${server.port}/login?binding=post  (or binding=redirect)`);
+  }
   console.log(`\nExample commands:`);
   console.log(`  ${BIN} ${prefix}authn -d http://localhost:${server.port}/receive`);
   console.log(`  ${BIN} ${prefix}authn -d http://localhost:${server.port}/receive -b GET`);

@@ -52,9 +52,13 @@ idp: {
 # The receiver verifies each Response against the IdP's metadata
 saml-tool receiver --idp-metadata https://idp.example.com/saml/app_123/metadata
 
-# Then sign on; the receiver shows ACCEPTED or REJECTED, one row per check
-saml-tool authn -b POST --idp-metadata https://idp.example.com/saml/app_123/metadata -r /after-login
+# Sign on from the receiver, so it checks InResponseTo against the request it sent
+open "http://localhost:3000/login?binding=post&RelayState=/after-login"
+open "http://localhost:3000/login?binding=redirect"
 ```
+
+Each request ID is answered once: posting the same Response again is refused
+as unsolicited (a replay).
 
 ## Custom Configuration
 

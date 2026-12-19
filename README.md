@@ -175,6 +175,21 @@ The SP's entityID and ACS URL default to `sp.entityId` and
 | `authn-statement`, `authn-context-class-ref` | an AuthnStatement with SessionIndex, AuthnInstant and a class ref |
 | `attribute-structure` | each attribute is `<Attribute Name=…><AttributeValue>…` |
 
+### SP-initiated sign-on and InResponseTo
+
+With metadata, the receiver can start sign-on itself: the **Sign on** buttons
+in its UI, or `GET /login?binding=post|redirect&RelayState=…`. It remembers
+each AuthnRequest's ID for 15 minutes, and each is answered **once**:
+
+- a Response naming an ID the receiver didn't send, or one already answered,
+  is refused unread (`response-in-response-to`: unsolicited);
+- a Response with no `InResponseTo` is IdP-initiated, and is verified without
+  that check.
+
+Requests sent with `saml-tool authn` come from another process, so the
+receiver doesn't know their IDs: sign on from the receiver to have
+`InResponseTo` checked.
+
 Check ids are stable, so a failure reads the same wherever it's reported.
 Every field is read from the element the signature covered,
 so signature wrapping (XSW) is rejected. Encrypted assertions aren't supported.
