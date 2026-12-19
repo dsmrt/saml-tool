@@ -5,13 +5,13 @@
 import { buildSpMetadata } from "./metadata-lib";
 import { bindingUri, endpointFor, loadIdpMetadata, type IdpDescriptor } from "./idp-metadata";
 import type { Binding, OutgoingMessage } from "./outgoing";
-import { RequestTracker } from "./request-tracker";
+import { RequestTracker, type RequestState } from "./request-tracker";
 import type { DecodedSAMLMessage } from "./saml-decoder";
 import type { SigningKey } from "./request-signing";
 import { verifyLogoutMessage, type LogoutVerification } from "./logout";
 import { prepareAuthnRequest, prepareLogoutRequest, prepareLogoutResponse } from "./sp-requests";
 import { verifySamlResponse, type ResponseVerification, type Subject } from "./sp-verifier";
-import { parseXml } from "./xml";
+import { childElements, childElementsByLocalName, Namespace, parseXml } from "./xml";
 
 export interface SpSettings {
   /** The SP's entityID (the Audience it expects). */
@@ -64,6 +64,10 @@ export class ServiceProvider {
   readonly logouts: RequestTracker<SentRequest & { nameId: string }>;
   /** The subject of the last accepted Response: who SP-initiated logout logs out by default. */
   session?: Subject;
+  /** IDs of accepted Assertions, until they expire: a bearer Assertion is used once. */
+  private readonly usedAssertions = new Map<string, { acceptedAt: number; expiresAt: number }>();
+  /** IDs of signed IdP LogoutRequests received, until they expire. */
+  private readonly logoutRequestsSeen = new Map<string, { seenAt: number; expiresAt: number }>();
 
   constructor(readonly settings: SpSettings) {
     this.requests = new RequestTracker(settings.requestTtlMs);
@@ -131,19 +135,77 @@ export class ServiceProvider {
   }
 
   /**
-   * Handles a Response at the ACS. One naming a request this SP isn't awaiting
-   * (never sent, already answered, or expired) is refused unread; one naming
-   * none is IdP-initiated and verified without that check. An awaited ID is
-   * answered once, whatever the verdict.
+   * Handles a Response at the ACS, as an SP would:
+   *
+   * - The request it answers is the Response's InResponseTo or, when that's
+   *   absent, its Assertion's SubjectConfirmationData/@InResponseTo. One this
+   *   SP isn't awaiting (never sent, already answered, or expired) is refused
+   *   unread, saying which.
+   * - The awaited ID is used up only once the signature verifies, so a forged
+   *   Response can't burn it before the IdP's real one arrives.
+   * - An accepted Assertion's ID is remembered until it expires; the same
+   *   Assertion again is a replay (saml-profiles §4.1.4.5).
    */
   async receiveResponse(xml: string): Promise<ResponseVerification | NotVerified> {
-    const inResponseTo = rootInResponseTo(xml);
-    if (inResponseTo !== undefined) {
-      if (!this.requests.take(inResponseTo)) return unsolicited(inResponseTo);
+    const answers = rootInResponseTo(xml) ?? assertionInResponseTo(xml);
+    if (answers !== undefined) {
+      const state = this.requests.status(answers);
+      if (state.state !== "awaiting") return unsolicited(answers, state);
     }
-    const verification = await this.verifyResponse(xml, inResponseTo);
-    if (verification.outcome === "accepted" && verification.subject) this.session = verification.subject;
-    return verification;
+    const verification = await this.verifyResponse(xml, answers);
+    if (verification.outcome === "not-verified") return verification;
+
+    const signed = verification.checks.some((c) => c.id === "signature-valid" && c.ok);
+    let result = verification;
+    if (answers !== undefined) {
+      if (signed) {
+        this.requests.take(answers);
+      } else {
+        result = annotate(result, "response-in-response-to", ` (still awaited: the signature didn't verify, so this doesn't use up the request)`);
+      }
+    }
+    if (result.outcome === "accepted") result = this.useAssertion(result);
+    if (result.outcome === "accepted" && result.subject) this.session = result.subject;
+    return result;
+  }
+
+  /** Records a signed IdP LogoutRequest's ID until `expiresAt`; returns when it was first seen, if it was. */
+  private seenLogoutRequest(id: string, expiresAt: number): number | undefined {
+    const now = Date.now();
+    for (const [seen, entry] of this.logoutRequestsSeen) if (entry.expiresAt <= now) this.logoutRequestsSeen.delete(seen);
+    const previous = this.logoutRequestsSeen.get(id);
+    if (previous) return previous.seenAt;
+    this.logoutRequestsSeen.set(id, { seenAt: now, expiresAt });
+    return undefined;
+  }
+
+  /** Records an accepted Assertion's ID, or rejects it as a replay. */
+  private useAssertion(verification: ResponseVerification): ResponseVerification {
+    const now = Date.now();
+    for (const [id, use] of this.usedAssertions) if (use.expiresAt <= now) this.usedAssertions.delete(id);
+    const id = verification.assertionId;
+    if (!id) return verification;
+    const previous = this.usedAssertions.get(id);
+    if (previous) {
+      return {
+        ...verification,
+        outcome: "rejected",
+        checks: [
+          ...verification.checks,
+          {
+            id: "assertion-replay",
+            ok: false,
+            detail: `replay: Assertion ID "${id}" was already accepted at ${new Date(previous.acceptedAt).toISOString()}; a bearer Assertion is used once`,
+          },
+        ],
+      };
+    }
+    const expiresAt = verification.assertionExpiresAt?.getTime() ?? now + (this.settings.requestTtlMs ?? DEFAULT_ASSERTION_TTL_MS);
+    this.usedAssertions.set(id, { acceptedAt: now, expiresAt });
+    return {
+      ...verification,
+      checks: [...verification.checks, { id: "assertion-replay", ok: true, detail: `first use of Assertion "${id}"; remembered until ${new Date(expiresAt).toISOString()}` }],
+    };
   }
 
   /**
@@ -185,12 +247,16 @@ export class ServiceProvider {
       return { outcome: "not-verified", reason: (error as Error).message };
     }
     const verification = verifyLogoutMessage(xml, {
+      idpEntityId: idp.entityId,
       idpCertificates: idp.signingCertificatesPem,
       sloUrl: this.sloUrl,
-      awaiting: (id) => this.logouts.awaits(id),
+      requestState: (id) => this.logouts.status(id),
+      seenRequest: (id, expiresAt) => this.seenLogoutRequest(id, expiresAt),
       rawQuery,
     });
-    if (verification.kind === "LogoutResponse" && verification.inResponseTo) this.logouts.take(verification.inResponseTo);
+    // A pending LogoutRequest ID is used up only by a LogoutResponse whose signature verified.
+    const signed = verification.checks.some((c) => c.id === "logout-signature" && c.ok);
+    if (verification.kind === "LogoutResponse" && verification.inResponseTo && signed) this.logouts.take(verification.inResponseTo);
     if (verification.outcome === "accepted" && verification.kind === "LogoutResponse") this.session = undefined;
     return verification;
   }
@@ -262,17 +328,44 @@ export function rootInResponseTo(xml: string): string | undefined {
   }
 }
 
-/** The verdict on a Response answering a request this SP isn't awaiting. */
-export function unsolicited(inResponseTo: string): ResponseVerification {
+/**
+ * The Assertion's SubjectConfirmationData/@InResponseTo (root > Assertion >
+ * Subject > SubjectConfirmation > SubjectConfirmationData), read before
+ * verification only to find the request; the verifier checks it again on the
+ * signed Assertion.
+ */
+export function assertionInResponseTo(xml: string): string | undefined {
+  try {
+    const [assertion] = childElements(parseXml(xml).documentElement, Namespace.ASSERTION, "Assertion");
+    const [subject] = assertion ? childElementsByLocalName(assertion, "Subject") : [];
+    for (const confirmation of subject ? childElementsByLocalName(subject, "SubjectConfirmation") : []) {
+      for (const data of childElementsByLocalName(confirmation, "SubjectConfirmationData")) {
+        const id = data.getAttribute("InResponseTo");
+        if (id) return id;
+      }
+    }
+  } catch {
+    // verification reports why it can't be parsed
+  }
+  return undefined;
+}
+
+const DEFAULT_ASSERTION_TTL_MS = 15 * 60_000;
+
+/** Appends to a check's detail. */
+function annotate(verification: ResponseVerification, id: string, note: string): ResponseVerification {
+  return { ...verification, checks: verification.checks.map((c) => (c.id === id ? { ...c, detail: c.detail + note } : c)) };
+}
+
+/** The verdict on a Response answering a request this SP isn't awaiting, saying why. */
+export function unsolicited(inResponseTo: string, state: RequestState = { state: "unknown" }): ResponseVerification {
+  const why =
+    state.state === "answered"
+      ? `replay: AuthnRequest "${inResponseTo}" was already answered at ${new Date(state.answeredAt).toISOString()}; each request is answered once`
+      : `unsolicited: InResponseTo="${inResponseTo}" answers no AuthnRequest this SP is awaiting (never sent by this receiver, or expired). Start sign-on from the receiver (/login) so it knows the request's ID`;
   return {
     outcome: "rejected",
     inResponseTo,
-    checks: [
-      {
-        id: "response-in-response-to",
-        ok: false,
-        detail: `unsolicited: InResponseTo="${inResponseTo}" answers no AuthnRequest this SP is awaiting (never sent by this receiver, already answered, or expired); refused unread. Start sign-on from the receiver (/login) so it knows the request's ID.`,
-      },
-    ],
+    checks: [{ id: "response-in-response-to", ok: false, detail: `${why}; refused unread.` }],
   };
 }

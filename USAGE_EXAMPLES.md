@@ -58,7 +58,7 @@ open "http://localhost:3000/login?binding=redirect"
 ```
 
 Each request ID is answered once: posting the same Response again is refused
-as unsolicited (a replay).
+as a replay (`replay: AuthnRequest "_…" was already answered at …`).
 
 ### Signed AuthnRequests
 

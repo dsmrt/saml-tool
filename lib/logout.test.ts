@@ -54,7 +54,7 @@ describe("an IdP's LogoutRequest over HTTP-POST", () => {
 
   test("is rejected when its signature covers another element (wrapping)", () => {
     const signature = xml.match(/<ds:Signature[\s\S]*<\/ds:Signature>/)![0];
-    const wrapped = `<samlp:LogoutRequest xmlns:samlp="${Namespace.PROTOCOL}" xmlns:saml="${Namespace.ASSERTION}" ID="_evil" Version="2.0" IssueInstant="2026-01-01T00:00:00Z" Destination="${SLO_URL}"><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>${signature}<samlp:Extensions>${xml.replace(signature, "")}</samlp:Extensions><saml:NameID>grace@example.com</saml:NameID></samlp:LogoutRequest>`;
+    const wrapped = `<samlp:LogoutRequest xmlns:samlp="${Namespace.PROTOCOL}" xmlns:saml="${Namespace.ASSERTION}" ID="_evil" Version="2.0" IssueInstant="${new Date().toISOString()}" Destination="${SLO_URL}"><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>${signature}<samlp:Extensions>${xml.replace(signature, "")}</samlp:Extensions><saml:NameID>grace@example.com</saml:NameID></samlp:LogoutRequest>`;
     expect(failed(verifyLogoutMessage(wrapped, expected()))).toEqual(["logout-signature"]);
   });
 
@@ -227,5 +227,60 @@ describe("HTTP-Redirect query parsing (signature bypass)", () => {
   test("the message is read from the segment the signature covers", () => {
     const query = signedQuery();
     expect(parseRedirectQuery(query).message?.raw).toBe(query.split("&")[0]);
+  });
+});
+
+describe("an IdP's LogoutRequest: Issuer, freshness and replay", () => {
+  const { xml } = idpLogoutRequest();
+  const detail = (result: LogoutVerification, id: LogoutCheckId) => result.checks.find((c) => c.id === id)?.detail ?? "";
+
+  test("is rejected from an Issuer other than the IdP's entityID, saying which", () => {
+    const result = verifyLogoutMessage(xml, expected({ idpEntityId: "https://other-idp.test/saml" }));
+    expect(failed(result)).toEqual(["logout-issuer"]);
+    expect(detail(result, "logout-issuer")).toBe(`Issuer="${IDP_ENTITY_ID}", expected the IdP's entityID "https://other-idp.test/saml"`);
+    expect(verifyLogoutMessage(xml, expected({ idpEntityId: IDP_ENTITY_ID })).outcome).toBe("accepted");
+  });
+
+  test("is rejected when IssueInstant is too old, or in the future", () => {
+    const later = verifyLogoutMessage(xml, expected({ now: new Date(Date.now() + 60 * 60_000) }));
+    expect(failed(later)).toEqual(["logout-freshness"]);
+    expect(detail(later, "logout-freshness")).toMatch(/IssueInstant=.* is 36\d\ds old; at most 300s \(\+60s skew\) is accepted/);
+    const earlier = verifyLogoutMessage(xml, expected({ now: new Date(Date.now() - 10 * 60_000) }));
+    expect(detail(earlier, "logout-freshness")).toContain("is in the future");
+  });
+
+  test("is rejected past its NotOnOrAfter", () => {
+    const expired = xml.replace("<samlp:LogoutRequest ", `<samlp:LogoutRequest NotOnOrAfter="${new Date(Date.now() - 5 * 60_000).toISOString()}" `);
+    const result = verifyLogoutMessage(expired, expected({ idpCertificates: [] }));
+    expect(detail(result, "logout-freshness")).toMatch(/^expired: NotOnOrAfter=/);
+  });
+
+  test("the same signed LogoutRequest twice is a replay", async () => {
+    const provider = new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, sloUrl: SLO_URL, idpMetadata: await idpMetadataFile() });
+    expect((await provider.receiveLogout(xml)).outcome).toBe("accepted");
+    const replay = (await provider.receiveLogout(xml)) as LogoutVerification;
+    expect(failed(replay)).toEqual(["logout-replay"]);
+    expect(detail(replay, "logout-replay")).toContain('replay: LogoutRequest ID "_idp_logout_1" was already received at');
+  });
+
+  test("an unsigned forgery with the same ID isn't recorded, so the IdP's real request is still accepted", async () => {
+    const provider = new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, sloUrl: SLO_URL, idpMetadata: await idpMetadataFile() });
+    const forged = (await provider.receiveLogout(idpLogoutRequest("POST", null).xml)) as LogoutVerification;
+    expect(forged.checks.find((c) => c.id === "logout-replay")).toMatchObject({ skipped: true, detail: "not recorded: the signature didn't verify" });
+    expect((await provider.receiveLogout(xml)).outcome).toBe("accepted");
+  });
+});
+
+describe("an IdP's LogoutResponse: a forgery doesn't use up the pending request", () => {
+  test("an unsigned LogoutResponse is rejected and the real, signed one is still accepted", async () => {
+    const provider = new ServiceProvider({ entityId: SP_ENTITY_ID, acsUrl: ACS_URL, sloUrl: SLO_URL, idpMetadata: await idpMetadataFile() });
+    const { message } = await provider.startLogout("POST", { nameId: "ada@example.com" });
+    const forged = prepareLogoutResponse({ issuer: IDP_ENTITY_ID, inResponseTo: message.id }, { binding: "POST", destination: SLO_URL }).xml;
+    expect(failed((await provider.receiveLogout(forged)) as LogoutVerification)).toEqual(["logout-signature"]);
+    expect(provider.logouts.awaits(message.id)).toBe(true);
+    const real = prepareLogoutResponse({ issuer: IDP_ENTITY_ID, inResponseTo: message.id }, { binding: "POST", destination: SLO_URL, signing: IDP }).xml;
+    expect((await provider.receiveLogout(real)).outcome).toBe("accepted");
+    const replay = (await provider.receiveLogout(real)) as LogoutVerification;
+    expect(replay.checks.find((c) => c.id === "logout-in-response-to")?.detail).toContain(`replay: LogoutRequest "${message.id}" was already answered at`);
   });
 });

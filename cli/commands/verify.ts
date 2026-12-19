@@ -109,10 +109,12 @@ export async function run(argv: string[], ctx: CommandContext) {
     const sloUrl = values.slo ?? config?.sp.sloUrl ?? config?.sp.assertionConsumerServiceURL ?? usage("--slo is required.");
     const inResponseTo = values["in-response-to"];
     const result = verifyLogoutMessage(inbound.xml, {
+      idpEntityId: idp.entityId,
       idpCertificates: idp.signingCertificatesPem,
       sloUrl,
       awaiting: inResponseTo === undefined ? undefined : (id) => id === inResponseTo,
       rawQuery: inbound.rawQuery,
+      now,
     });
     print({ ...result, binding: inbound.rawQuery !== undefined ? "HTTP-Redirect" : "HTTP-POST", relayState: inbound.relayState });
     process.exit(result.outcome === "accepted" ? 0 : 1);

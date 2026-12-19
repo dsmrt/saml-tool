@@ -7,13 +7,17 @@
 import { createVerify } from "node:crypto";
 import { CheckList, type Check } from "./sp-verifier";
 import { Namespace, UnsafeXmlError, childElements, parseXml } from "./xml";
+import type { RequestState } from "./request-tracker";
 import { SIGNATURE_ALGORITHMS, verifyElementSignature, type SignatureResult } from "./xml-signature";
 
 export type LogoutCheckId =
   | "xml-safety"
   | "logout-root-element"
   | "logout-signature"
+  | "logout-issuer"
   | "logout-destination"
+  | "logout-freshness"
+  | "logout-replay"
   | "logout-in-response-to"
   | "logout-status";
 
@@ -21,7 +25,10 @@ const ORDER: readonly LogoutCheckId[] = [
   "xml-safety",
   "logout-root-element",
   "logout-signature",
+  "logout-issuer",
   "logout-destination",
+  "logout-freshness",
+  "logout-replay",
   "logout-in-response-to",
   "logout-status",
 ];
@@ -193,6 +200,8 @@ export function verifyRedirectSignature(rawQuery: string, certificates: readonly
 // ---------------------------------------------------------------- verifying
 
 export interface LogoutExpectations {
+  /** The IdP's entityID, from its metadata; the message's Issuer must be it. Omit to skip the check. */
+  readonly idpEntityId?: string;
   /** The IdP's signing certificates (PEM), from its metadata. */
   readonly idpCertificates: readonly string[];
   /** The SP's SLO URL, which the message must be addressed to. */
@@ -202,6 +211,19 @@ export interface LogoutExpectations {
    * to skip the check (a headless caller that didn't say which ID it sent).
    */
   readonly awaiting?: (id: string) => boolean;
+  /** Like `awaiting`, but says why an ID isn't awaited (already answered, or never sent). Takes precedence. */
+  readonly requestState?: (id: string) => RequestState;
+  /**
+   * Records a signed LogoutRequest's ID until `expiresAt`, returning when it
+   * was first seen if it already was (a replay). Omit to skip the check.
+   */
+  readonly seenRequest?: (id: string, expiresAt: number) => number | undefined;
+  /** Evaluation instant (default: now). */
+  readonly now?: Date;
+  /** Allowed clock skew, in seconds (default 60). */
+  readonly clockSkewSeconds?: number;
+  /** How old IssueInstant may be, in seconds (default 300). */
+  readonly maxAgeSeconds?: number;
   /**
    * For a message that arrived by HTTP-Redirect: the query exactly as received.
    * Its signature is over the query, not in the XML.
@@ -264,6 +286,17 @@ export function verifyLogoutMessage(xml: string, expected: LogoutExpectations): 
     else checks.pass("logout-signature", `${kind} signed (${result.signatureAlgorithm.replace(/^.*#/, "")}) with certificate [${result.certificateIndex}]`);
   }
 
+  if (expected.idpEntityId === undefined) {
+    checks.skip("logout-issuer", `not checked: Issuer="${issuer ?? ""}"`);
+  } else if (issuer !== expected.idpEntityId) {
+    checks.fail(
+      "logout-issuer",
+      issuer === undefined ? `the ${kind} has no <saml:Issuer>; expected "${expected.idpEntityId}"` : `Issuer="${issuer}", expected the IdP's entityID "${expected.idpEntityId}"`,
+    );
+  } else {
+    checks.pass("logout-issuer", issuer);
+  }
+
   const destination = root.getAttribute("Destination");
   if (destination !== expected.sloUrl) {
     checks.fail("logout-destination", `Destination="${destination ?? ""}", expected "${expected.sloUrl}"`);
@@ -271,7 +304,46 @@ export function verifyLogoutMessage(xml: string, expected: LogoutExpectations): 
     checks.pass("logout-destination", destination);
   }
 
+  // Freshness: IssueInstant recent, and a LogoutRequest's NotOnOrAfter not passed.
+  const now = expected.now ?? new Date();
+  const skewMs = (expected.clockSkewSeconds ?? 60) * 1000;
+  const maxAgeMs = (expected.maxAgeSeconds ?? 300) * 1000;
+  const rawIssueInstant = root.getAttribute("IssueInstant") || undefined;
+  const rawNotOnOrAfter = kind === "LogoutRequest" ? root.getAttribute("NotOnOrAfter") || undefined : undefined;
+  const issueInstant = parseInstant(rawIssueInstant);
+  const notOnOrAfter = parseInstant(rawNotOnOrAfter);
+  const stale: string[] = [];
+  if (!issueInstant) {
+    stale.push(`IssueInstant="${rawIssueInstant ?? ""}" is not a valid xs:dateTime`);
+  } else if (issueInstant.getTime() - skewMs > now.getTime()) {
+    stale.push(`IssueInstant=${issueInstant.toISOString()} is in the future (now=${now.toISOString()}, ${skewMs / 1000}s skew allowed)`);
+  } else if (now.getTime() - issueInstant.getTime() > maxAgeMs + skewMs) {
+    stale.push(`IssueInstant=${issueInstant.toISOString()} is ${Math.round((now.getTime() - issueInstant.getTime()) / 1000)}s old; at most ${maxAgeMs / 1000}s (+${skewMs / 1000}s skew) is accepted`);
+  }
+  if (rawNotOnOrAfter !== undefined && !notOnOrAfter) stale.push(`NotOnOrAfter="${rawNotOnOrAfter}" is not a valid xs:dateTime`);
+  else if (notOnOrAfter && now.getTime() - skewMs >= notOnOrAfter.getTime()) {
+    stale.push(`expired: NotOnOrAfter=${notOnOrAfter.toISOString()} is not after now=${now.toISOString()}`);
+  }
+  if (stale.length > 0) checks.fail("logout-freshness", stale.join("; "));
+  else checks.pass("logout-freshness", `IssueInstant ${issueInstant!.toISOString()}${notOnOrAfter ? `, NotOnOrAfter ${notOnOrAfter.toISOString()}` : ""}`);
+
   if (kind === "LogoutRequest") {
+    // Replay: a signed LogoutRequest's ID is seen once. An unsigned one isn't recorded,
+    // so a forgery can't make the IdP's real request look like a replay.
+    if (!expected.seenRequest) {
+      checks.skip("logout-replay", "not checked");
+    } else if (!checks.failed("logout-signature")) {
+      const expiresAt = Math.max(notOnOrAfter?.getTime() ?? 0, (issueInstant?.getTime() ?? now.getTime()) + maxAgeMs + skewMs);
+      const firstSeen = expected.seenRequest(id, expiresAt);
+      if (firstSeen !== undefined) {
+        checks.fail("logout-replay", `replay: LogoutRequest ID "${id}" was already received at ${new Date(firstSeen).toISOString()}`);
+      } else {
+        checks.pass("logout-replay", `first use of LogoutRequest "${id}"`);
+      }
+    } else {
+      checks.skip("logout-replay", "not recorded: the signature didn't verify");
+    }
+
     const [nameIdElement] = childElements(root, Namespace.ASSERTION, "NameID");
     const sessionIndexes = childElements(root, Namespace.PROTOCOL, "SessionIndex").map((e) => e.textContent?.trim() ?? "");
     return done({
@@ -284,11 +356,25 @@ export function verifyLogoutMessage(xml: string, expected: LogoutExpectations): 
     });
   }
 
+  checks.skip("logout-replay", "LogoutResponses are bound by InResponseTo instead");
   const inResponseTo = root.getAttribute("InResponseTo") ?? "";
-  if (!expected.awaiting) {
+  const state = expected.requestState
+    ? inResponseTo
+      ? expected.requestState(inResponseTo)
+      : ({ state: "unknown" } as const)
+    : expected.awaiting
+      ? inResponseTo && expected.awaiting(inResponseTo)
+        ? ({ state: "awaiting", issuedAt: 0 } as const)
+        : ({ state: "unknown" } as const)
+      : undefined;
+  if (!state) {
     checks.skip("logout-in-response-to", `not checked: InResponseTo="${inResponseTo}"`);
-  } else if (!inResponseTo || !expected.awaiting(inResponseTo)) {
-    checks.fail("logout-in-response-to", `InResponseTo="${inResponseTo}" answers no LogoutRequest this SP awaits`);
+  } else if (!inResponseTo) {
+    checks.fail("logout-in-response-to", "the LogoutResponse has no InResponseTo; it must name the LogoutRequest it answers");
+  } else if (state.state === "answered") {
+    checks.fail("logout-in-response-to", `replay: LogoutRequest "${inResponseTo}" was already answered at ${new Date(state.answeredAt).toISOString()}`);
+  } else if (state.state === "unknown") {
+    checks.fail("logout-in-response-to", `InResponseTo="${inResponseTo}" answers no LogoutRequest this SP sent (never sent by this receiver, or expired)`);
   } else {
     checks.pass("logout-in-response-to", inResponseTo);
   }
@@ -302,4 +388,10 @@ export function verifyLogoutMessage(xml: string, expected: LogoutExpectations): 
     checks.pass("logout-status", SUCCESS_STATUS);
   }
   return done({ kind, id, issuer, inResponseTo });
+}
+
+function parseInstant(raw: string | undefined): Date | undefined {
+  if (!raw) return undefined;
+  const time = Date.parse(raw);
+  return Number.isNaN(time) ? undefined : new Date(time);
 }

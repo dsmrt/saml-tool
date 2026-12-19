@@ -166,15 +166,16 @@ The SP's entityID and ACS URL default to `sp.entityId` and
 | `signature-valid` | one Reference to that element's own, unique `ID`; transforms enveloped + exclusive c14n only; RSA-SHA256/384/512 over SHA-256/384/512 (SHA-1 refused); verifies against a metadata certificate (never a `KeyInfo` in the message) |
 | `issuer` | the Response's and the Assertion's Issuer are the IdP's entityID |
 | `response-destination` | `Destination` is the ACS URL |
-| `response-in-response-to` | `InResponseTo` is the AuthnRequest's ID (skipped for IdP-initiated) |
+| `response-in-response-to` | `InResponseTo` is the AuthnRequest's ID (skipped for IdP-initiated; when the Response omits it, the Assertion's `SubjectConfirmationData` must carry it) |
 | `status-success` | StatusCode is `…:status:Success` |
 | `assertion-present`, `assertion-namespace` | exactly one Assertion, in `urn:oasis:names:tc:SAML:2.0:assertion` |
 | `subject-name-id` | the Subject has a NameID |
-| `subject-confirmation` | bearer, `Recipient` is the ACS URL, `NotOnOrAfter` is in the future |
-| `conditions-window` | now is within `NotBefore`..`NotOnOrAfter` (60 s skew) |
+| `subject-confirmation` | bearer, `Recipient` is the ACS URL, `NotOnOrAfter` is in the future, `InResponseTo` (if any) is the request's; an Assertion answering a request can't arrive as IdP-initiated |
+| `conditions-window` | now is within `NotBefore`..`NotOnOrAfter` (60 s skew); each bound is optional, but one that's present must be a valid instant |
 | `audience-restriction` | the AudienceRestriction contains the SP entityID |
 | `authn-statement`, `authn-context-class-ref` | an AuthnStatement with SessionIndex, AuthnInstant and a class ref |
 | `attribute-structure` | each attribute is `<Attribute Name=…><AttributeValue>…` |
+| `assertion-replay` | (receiver only) the Assertion's ID hasn't been accepted before; it's remembered until its `NotOnOrAfter` |
 
 ### SP-initiated sign-on and InResponseTo
 
@@ -182,10 +183,17 @@ With metadata, the receiver can start sign-on itself: the **Sign on** buttons
 in its UI, or `GET /login?binding=post|redirect&RelayState=…`. It remembers
 each AuthnRequest's ID for 15 minutes, and each is answered **once**:
 
-- a Response naming an ID the receiver didn't send, or one already answered,
-  is refused unread (`response-in-response-to`: unsolicited);
-- a Response with no `InResponseTo` is IdP-initiated, and is verified without
-  that check.
+- the request a Response answers is its `InResponseTo` or, when that's absent,
+  its Assertion's `SubjectConfirmationData/@InResponseTo`;
+- a Response naming an ID the receiver didn't send is refused unread
+  (`unsolicited: …`), and one already answered likewise (`replay: … was
+  already answered at …`);
+- the ID is used up only once a Response's signature verifies, so a forged
+  Response can't burn it before the IdP's real one arrives (its row says
+  `still awaited`);
+- a Response naming no request is IdP-initiated, verified without that check;
+  its Assertion ID is remembered, so posting it again is refused
+  (`assertion-replay`).
 
 Requests sent with `saml-tool authn` come from another process, so the
 receiver doesn't know their IDs: sign on from the receiver to have
@@ -247,9 +255,12 @@ received.
 | --- | --- |
 | `xml-safety` | no DOCTYPE or entity declarations |
 | `logout-root-element` | a protocol `LogoutRequest` or `LogoutResponse` |
-| `logout-signature` | one enveloped root signature (POST) or a query signature (Redirect) verifies against a metadata certificate |
+| `logout-signature` | one enveloped root signature (POST) or a query signature (Redirect) verifies against a metadata certificate; SAML parameter names in a Redirect query must be sent literally (a percent-encoded `SAML%52equest` is refused) |
+| `logout-issuer` | `Issuer` is the IdP's entityID |
 | `logout-destination` | `Destination` is the SLO URL |
-| `logout-in-response-to` | a LogoutResponse answers a LogoutRequest this SP sent and awaits |
+| `logout-freshness` | `IssueInstant` is at most 5 minutes old and not in the future (60 s skew); a LogoutRequest's `NotOnOrAfter` hasn't passed |
+| `logout-replay` | (receiver) a signed LogoutRequest's ID hasn't been received before |
+| `logout-in-response-to` | a LogoutResponse answers a LogoutRequest this SP sent and awaits; only a signed one uses the request up |
 | `logout-status` | a LogoutResponse's StatusCode is Success |
 
 ### Headless, for scripts and CI

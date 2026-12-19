@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { ResponseVerification } from "./sp-verifier";
 import { ServiceProvider } from "./service-provider";
 import { idpMetadataFile } from "../test/fixtures/metadata";
 import { SP } from "../test/fixtures/keys";
@@ -46,7 +47,7 @@ describe("SP-initiated sign-on and InResponseTo", () => {
     // The same Response again is a replay: its ID was answered.
     const replay = await provider.receiveResponse(response);
     expect(replay.outcome).toBe("rejected");
-    expect(replay).toMatchObject({ checks: [{ id: "response-in-response-to", ok: false, detail: expect.stringContaining("unsolicited") }] });
+    expect(replay).toMatchObject({ checks: [{ id: "response-in-response-to", ok: false, detail: expect.stringContaining(`replay: AuthnRequest "${id}" was already answered at`) }] });
   });
 
   test("a Response naming a request never sent is refused unread", async () => {
@@ -62,12 +63,62 @@ describe("SP-initiated sign-on and InResponseTo", () => {
     expect(result.outcome).toBe("accepted");
   });
 
-  test("the ID is used up even when the Response is rejected", async () => {
+  test("a forged Response (signature fails) doesn't use up the ID; the IdP's real one is still accepted", async () => {
     const provider = await sp();
     const { id } = await provider.startLogin("POST");
-    const tampered = signedResponse({ inResponseTo: id }).replace(">ada@example.com</saml:NameID>", ">eve@example.com</saml:NameID>");
-    expect((await provider.receiveResponse(tampered)).outcome).toBe("rejected");
+    const real = signedResponse({ inResponseTo: id });
+    const forged = real.replace(">ada@example.com</saml:NameID>", ">eve@example.com</saml:NameID>");
+    const rejected = (await provider.receiveResponse(forged)) as ResponseVerification;
+    expect(rejected.outcome).toBe("rejected");
+    expect(rejected.checks.find((c) => c.id === "response-in-response-to")?.detail).toContain("still awaited: the signature didn't verify");
+    expect(provider.requests.awaits(id)).toBe(true);
+    expect((await provider.receiveResponse(real)).outcome).toBe("accepted");
+  });
+
+  test("a signed Response that's rejected (say, status not Success) does answer the request", async () => {
+    const provider = await sp();
+    const { id } = await provider.startLogin("POST");
+    const response = signedResponse({ inResponseTo: id, statusCode: "urn:oasis:names:tc:SAML:2.0:status:Requester" });
+    expect((await provider.receiveResponse(response)).outcome).toBe("rejected");
     expect(provider.requests.awaits(id)).toBe(false);
+  });
+
+  test("an Assertion-signed Response replayed with its InResponseTo stripped is refused as a replay", async () => {
+    const provider = await sp();
+    const { id } = await provider.startLogin("POST");
+    const response = signedResponse({ inResponseTo: id, signing: { signResponse: false, signAssertion: true } });
+    expect((await provider.receiveResponse(response)).outcome).toBe("accepted");
+    // The root's InResponseTo isn't signed: drop it so the Response looks IdP-initiated.
+    const stripped = response.replace(` InResponseTo="${id}"`, "");
+    expect(stripped).not.toBe(response);
+    const replay = (await provider.receiveResponse(stripped)) as ResponseVerification;
+    expect(replay.outcome).toBe("rejected");
+    expect(replay.checks).toEqual([
+      expect.objectContaining({ id: "response-in-response-to", ok: false, detail: expect.stringContaining(`AuthnRequest "${id}" was already answered`) }),
+    ]);
+  });
+
+  test("an Assertion-signed Response with the root InResponseTo stripped still answers its request, bound by the Assertion", async () => {
+    const provider = await sp();
+    const { id } = await provider.startLogin("POST");
+    const response = signedResponse({ inResponseTo: id, signing: { signResponse: false, signAssertion: true } }).replace(/ InResponseTo="[^"]+"/, "");
+    const result = (await provider.receiveResponse(response)) as ResponseVerification;
+    expect(result.checks.filter((c) => !c.ok)).toEqual([]);
+    expect(result.checks.find((c) => c.id === "response-in-response-to")?.detail).toContain("checked on SubjectConfirmationData");
+    expect(provider.requests.awaits(id)).toBe(false);
+  });
+
+  test("an IdP-initiated Response replayed is refused: the Assertion ID was already used", async () => {
+    const provider = await sp();
+    const response = signedResponse({ inResponseTo: undefined });
+    const first = (await provider.receiveResponse(response)) as ResponseVerification;
+    expect(first.outcome).toBe("accepted");
+    expect(first.checks.find((c) => c.id === "assertion-replay")).toMatchObject({ ok: true, detail: expect.stringContaining('first use of Assertion "_assn_1"') });
+    const replay = (await provider.receiveResponse(response)) as ResponseVerification;
+    expect(replay.outcome).toBe("rejected");
+    expect(replay.checks.filter((c) => !c.ok)).toEqual([
+      expect.objectContaining({ id: "assertion-replay", detail: expect.stringContaining('replay: Assertion ID "_assn_1" was already accepted at') }),
+    ]);
   });
 });
 
