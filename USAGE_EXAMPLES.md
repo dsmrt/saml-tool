@@ -88,6 +88,25 @@ For IdP-initiated logout, point the app's SLO URL at the receiver
 (`http://localhost:3000/receive`). The receiver verifies the IdP's
 LogoutRequest and offers **Send LogoutResponse** to answer it.
 
+### Headless Sign-on Check
+
+```bash
+MD=https://idp.example.com/saml/app_123/metadata
+REQ=$(saml-tool authn -o json --idp-metadata "$MD" -r /after-login)
+ID=$(jq -r .id <<<"$REQ")
+
+# Post it to the IdP with a session, as a browser would
+curl -s -X POST "$(jq -r .destination <<<"$REQ")" \
+  -H "Cookie: session=$TOKEN" \
+  --data-urlencode "SAMLRequest=$(jq -r .form.SAMLRequest <<<"$REQ")" \
+  --data-urlencode "RelayState=/after-login" -o idp-form.html
+
+# Verify the Response in the IdP's form; exit 1 when REJECTED
+sed -n 's/.*name="SAMLResponse" value="\([^"]*\)".*/\1/p' idp-form.html |
+  saml-tool verify response --idp-metadata "$MD" --in-response-to "$ID" \
+    --acs http://localhost:3000/receive --audience http://localhost:3000/metadata --input -
+```
+
 ## Custom Configuration
 
 ### Using CLI Arguments

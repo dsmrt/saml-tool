@@ -252,6 +252,28 @@ received.
 | `logout-in-response-to` | a LogoutResponse answers a LogoutRequest this SP sent and awaits |
 | `logout-status` | a LogoutResponse's StatusCode is Success |
 
+### Headless, for scripts and CI
+
+Every verifying flow runs without a browser, printing JSON and exiting 1 when
+the verdict is REJECTED (2 on a usage error):
+
+```bash
+# Build a request; a script sends it and knows its ID
+saml-tool authn -o json --idp-metadata "$MD"
+# { "id": "_…", "binding": "POST", "destination": "…", "form": { "SAMLRequest": "…", "RelayState": "…" } }
+saml-tool authn -b GET -o json --idp-metadata "$MD"     # { id, binding, destination, url }
+saml-tool logout -o json --idp-metadata "$MD" --name-id ada@example.com
+
+# Verify what the IdP sent back: XML, base64, a form body, or (logout) a Redirect URL
+saml-tool verify response --idp-metadata "$MD" \
+  --acs http://localhost:3000/receive --audience http://localhost:3000/metadata \
+  --in-response-to "$ID" --input response.b64
+# { "outcome": "accepted", "checks": [{ "id": "…", "ok": true, "detail": "…" }, …], "subject": {…}, "attributes": {…} }
+
+saml-tool verify logout --idp-metadata "$MD" --slo http://localhost:3000/receive \
+  --in-response-to "$LOGOUT_ID" --input -
+```
+
 Check ids are stable, so a failure reads the same wherever it's reported.
 Every field is read from the element the signature covered,
 so signature wrapping (XSW) is rejected. Encrypted assertions aren't supported.

@@ -88,7 +88,7 @@ Options:
       --idp-metadata <url|file> IdP metadata; sets the IdP entityID and the SSO URL for the binding
   -e, --entityId <id>           SP entity ID
   -a, --acsUrl <url>            Assertion Consumer Service URL
-  -o, --output <type>           Output type: url, html, xml, browser (default: browser)
+  -o, --output <type>           Output type: url, html, xml, json, browser (default: browser)
       --sign / --no-sign        Sign the request with the SP's key: an XML signature for POST,
                                 SigAlg + Signature on the query for GET (default: request.sign
                                 in the config, else as the IdP's metadata asks)
@@ -110,6 +110,9 @@ Examples:
 
   # A signed request, for an IdP with WantAuthnRequestsSigned
   ${BIN} authn -b GET --sign --idp-metadata https://idp.example.com/saml/app_123/metadata
+
+  # For scripts: the request's ID and what to send, as JSON
+  ${BIN} authn -o json --idp-metadata https://idp.example.com/saml/app_123/metadata
 
   # Output raw XML
   ${BIN} authn -o xml
@@ -180,6 +183,11 @@ Examples:
     signing,
   });
   const output = values.output as string;
+
+  if (output === "json") {
+    console.log(JSON.stringify(message, null, 2));
+    return;
+  }
 
   console.log(`\n📋 SAML Configuration:`);
   console.log(`  Binding: ${binding}`);

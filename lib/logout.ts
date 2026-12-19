@@ -136,8 +136,11 @@ export interface LogoutExpectations {
   readonly idpCertificates: readonly string[];
   /** The SP's SLO URL, which the message must be addressed to. */
   readonly sloUrl: string;
-  /** Whether the SP awaits an answer to the LogoutRequest with this ID. */
-  readonly awaiting: (id: string) => boolean;
+  /**
+   * Whether the SP awaits an answer to the LogoutRequest with this ID. Omit
+   * to skip the check (a headless caller that didn't say which ID it sent).
+   */
+  readonly awaiting?: (id: string) => boolean;
   /**
    * For a message that arrived by HTTP-Redirect: the query exactly as received.
    * Its signature is over the query, not in the XML.
@@ -221,7 +224,9 @@ export function verifyLogoutMessage(xml: string, expected: LogoutExpectations): 
   }
 
   const inResponseTo = root.getAttribute("InResponseTo") ?? "";
-  if (!inResponseTo || !expected.awaiting(inResponseTo)) {
+  if (!expected.awaiting) {
+    checks.skip("logout-in-response-to", `not checked: InResponseTo="${inResponseTo}"`);
+  } else if (!inResponseTo || !expected.awaiting(inResponseTo)) {
     checks.fail("logout-in-response-to", `InResponseTo="${inResponseTo}" answers no LogoutRequest this SP awaits`);
   } else {
     checks.pass("logout-in-response-to", inResponseTo);
