@@ -35,6 +35,16 @@ export async function loadSamlConfig(
   return structuredClone(config);
 }
 
+/** The profile's saml-config.ts (or `path`), or undefined when there is none. Unlike loadSamlConfig, no example fallback. */
+export async function loadSamlConfigIfPresent(path: string | undefined, profile: string): Promise<SAMLConfig | undefined> {
+  const abs = resolve(path ?? getProfilePaths(profile).samlConfig);
+  if (!existsSync(abs)) {
+    if (path) throw new Error(`Config not found at ${abs}`);
+    return undefined;
+  }
+  return loadSamlConfig(abs, profile);
+}
+
 /** Open a URL or file with the platform's default handler. */
 export async function openInBrowser(target: string): Promise<void> {
   const cmd =

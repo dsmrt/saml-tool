@@ -142,6 +142,43 @@ saml-tool metadata inspect ./idp-metadata.xml --json
 saml-tool authn -b GET --idp-metadata https://idp.example.com/saml/app_123/metadata
 ```
 
+### Response verification
+
+Start the receiver with the IdP's metadata and it verifies every Response it
+receives, showing a clear **ACCEPTED** or **REJECTED** verdict with one row per
+check, then the decoded XML:
+
+```bash
+saml-tool receiver --idp-metadata https://idp.example.com/saml/app_123/metadata
+```
+
+The SP's entityID and ACS URL default to `sp.entityId` and
+`sp.assertionConsumerServiceURL` from the profile's `saml-config.ts`, else
+`http://localhost:<port>/metadata` and `http://localhost:<port>/receive`
+(override with `--sp-entity-id` and `--acs-url`).
+
+| Check | Passes when |
+| --- | --- |
+| `xml-safety` | no DOCTYPE or entity declarations (XXE, billion laughs), well-formed |
+| `response-root-element`, `response-namespace` | the root is `<samlp:Response>` in the protocol namespace |
+| `signature-present` | the Response or its Assertion carries a `ds:Signature` as a direct child |
+| `signature-valid` | one Reference to that element's own, unique `ID`; transforms enveloped + exclusive c14n only; RSA-SHA256/384/512 over SHA-256/384/512 (SHA-1 refused); verifies against a metadata certificate (never a `KeyInfo` in the message) |
+| `issuer` | the Response's and the Assertion's Issuer are the IdP's entityID |
+| `response-destination` | `Destination` is the ACS URL |
+| `response-in-response-to` | `InResponseTo` is the AuthnRequest's ID (skipped for IdP-initiated) |
+| `status-success` | StatusCode is `…:status:Success` |
+| `assertion-present`, `assertion-namespace` | exactly one Assertion, in `urn:oasis:names:tc:SAML:2.0:assertion` |
+| `subject-name-id` | the Subject has a NameID |
+| `subject-confirmation` | bearer, `Recipient` is the ACS URL, `NotOnOrAfter` is in the future |
+| `conditions-window` | now is within `NotBefore`..`NotOnOrAfter` (60 s skew) |
+| `audience-restriction` | the AudienceRestriction contains the SP entityID |
+| `authn-statement`, `authn-context-class-ref` | an AuthnStatement with SessionIndex, AuthnInstant and a class ref |
+| `attribute-structure` | each attribute is `<Attribute Name=…><AttributeValue>…` |
+
+Check ids are stable, so a failure reads the same wherever it's reported.
+Every field is read from the element the signature covered,
+so signature wrapping (XSW) is rejected. Encrypted assertions aren't supported.
+
 ## Examples
 
 ### Basic Usage

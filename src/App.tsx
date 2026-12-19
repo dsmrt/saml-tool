@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Inbox, KeyRound, Radio } from "lucide-react";
-import type { DecodedSAMLMessage } from "../lib/saml-decoder";
+import type { ReceivedMessage } from "../lib/service-provider";
 import { Card, CardContent } from "@/components/ui/card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CopyButton } from "@/components/copy-button";
@@ -11,7 +11,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 const POLL_INTERVAL_MS = 2000;
 
 export function App() {
-  const [message, setMessage] = useState<DecodedSAMLMessage | null>(null);
+  const [message, setMessage] = useState<ReceivedMessage | null>(null);
   const [connected, setConnected] = useState(true);
   const endpoint = `${window.location.origin}/receive`;
 
@@ -19,7 +19,7 @@ export function App() {
     async function poll() {
       try {
         const res = await fetch("/api/latest");
-        const data: DecodedSAMLMessage | null = await res.json();
+        const data: ReceivedMessage | null = await res.json();
         setConnected(true);
         if (data) {
           setMessage((prev) => (prev && prev.rawEncoded === data.rawEncoded && prev.relayState === data.relayState ? prev : data));

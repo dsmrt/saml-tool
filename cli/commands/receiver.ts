@@ -1,5 +1,7 @@
 import { parseArgs } from "node:util";
-import { decodeSAMLMessage, type DecodedSAMLMessage } from "../../lib/saml-decoder";
+import { decodeSAMLMessage } from "../../lib/saml-decoder";
+import { ServiceProvider, type NotVerified, type ReceivedMessage } from "../../lib/service-provider";
+import type { ResponseVerification } from "../../lib/sp-verifier";
 import {
   buildAndSignResponse,
   buildPostForm,
@@ -10,10 +12,22 @@ import {
   type ReceivedAuthnRequest,
 } from "../../lib/saml-response-lib";
 import receiverHtml from "../../src/index.html";
-import { BIN } from "../util";
+import { BIN, loadSamlConfigIfPresent } from "../util";
 import { getProfilePaths, profileFlagPrefix, type CommandContext } from "../profiles";
 
-let latestMessage: DecodedSAMLMessage | null = null;
+let latestMessage: ReceivedMessage | null = null;
+
+function logVerification(verification: ResponseVerification | NotVerified) {
+  if (verification.outcome === "not-verified") {
+    console.log(`\n   ⚠️  NOT VERIFIED: ${verification.reason}`);
+    return;
+  }
+  console.log(`\n   ${verification.outcome === "accepted" ? "✅ ACCEPTED" : "❌ REJECTED"}`);
+  for (const check of verification.checks) {
+    console.log(`      ${check.ok ? "✓" : "✗"} ${check.id}: ${check.detail}`);
+  }
+  if (verification.subject) console.log(`   Subject: ${verification.subject.nameId}`);
+}
 
 function renderHelp(profile: string): string {
   const paths = getProfilePaths(profile);
@@ -29,6 +43,15 @@ Options:
   -p, --port <n>                Port to listen on (default: $PORT or 3000)
   -c, --config <path>           Response config for answering AuthnRequests
                                 (default: $SAML_RESPONSE_CONFIG or ${paths.responseConfig})
+
+Verifying Responses (SP side):
+      --idp-metadata <url|file> IdP metadata to verify Responses against
+                                (default: idp.metadata in ${paths.samlConfig})
+      --sp-entity-id <id>       This SP's entityID, the expected Audience
+                                (default: sp.entityId from the SP config, else http://localhost:<port>/metadata)
+      --acs-url <url>           This SP's ACS URL, the expected Destination and Recipient
+                                (default: sp.assertionConsumerServiceURL, else http://localhost:<port>/receive)
+      --sp-config <path>        SP config (default: ${paths.samlConfig})
   -h, --help                    Show this help
 `;
 }
@@ -61,6 +84,10 @@ export async function run(argv: string[], ctx: CommandContext) {
     options: {
       port: { type: "string", short: "p", default: process.env.PORT ?? "3000" },
       config: { type: "string", short: "c" },
+      "sp-config": { type: "string" },
+      "idp-metadata": { type: "string" },
+      "sp-entity-id": { type: "string" },
+      "acs-url": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     allowPositionals: false,
@@ -77,118 +104,59 @@ export async function run(argv: string[], ctx: CommandContext) {
     profilePaths.responseConfig;
   const initCommand = `${BIN} ${profileFlagPrefix(ctx.profile)}init`;
 
+  const port = Number(values.port);
+  const spConfig = await loadSamlConfigIfPresent(values["sp-config"], ctx.profile);
+  const sp = new ServiceProvider({
+    entityId: values["sp-entity-id"] ?? spConfig?.sp.entityId ?? `http://localhost:${port}/metadata`,
+    acsUrl: values["acs-url"] ?? spConfig?.sp.assertionConsumerServiceURL ?? `http://localhost:${port}/receive`,
+    idpMetadata: values["idp-metadata"] ?? spConfig?.idp.metadata,
+  });
+
+  async function receive(req: Request, encoded: string | null, binding: "GET" | "POST", relayState?: string) {
+    if (!encoded) return new Response("No SAMLRequest or SAMLResponse parameter found", { status: 400 });
+    try {
+      const message: ReceivedMessage = await decodeSAMLMessage(encoded, binding, relayState);
+      console.log(`\n📨 Received ${message.parsed.messageType ?? "SAML message"} via ${binding} binding`);
+      console.log(`   RelayState: ${relayState || "(none)"}`);
+      console.log(`   Issuer: ${message.parsed.issuer || "Unknown"}`);
+      console.log(`   ID: ${message.parsed.id || "Unknown"}`);
+
+      if (message.parsed.messageType === "Response") {
+        message.verification = await sp.verifyResponse(message.xml);
+        logVerification(message.verification);
+      }
+      latestMessage = message;
+      return Response.redirect(new URL("/", req.url).toString(), 302);
+    } catch (error) {
+      console.error(`Error processing ${binding} request:`, error);
+      return new Response(`Error: ${error}`, { status: 500 });
+    }
+  }
+
   console.log("🚀 Starting SAML Receiver Server...\n");
 
   const server = Bun.serve({
-    port: Number(values.port),
+    port,
     routes: {
       "/": receiverHtml,
 
       "/receive": {
         GET: async (req) => {
-          try {
-            const url = new URL(req.url);
-            const samlRequest = url.searchParams.get("SAMLRequest");
-            const samlResponse = url.searchParams.get("SAMLResponse");
-            const relayState = url.searchParams.get("RelayState") || undefined;
-
-            const samlMessage = samlRequest || samlResponse;
-            if (!samlMessage) {
-              return new Response("No SAMLRequest or SAMLResponse parameter found", { status: 400 });
-            }
-
-            console.log("\n📨 Received SAML message via GET binding");
-            console.log(`   RelayState: ${relayState || "(none)"}`);
-
-            latestMessage = await decodeSAMLMessage(samlMessage, "GET", relayState);
-
-            console.log(`   Message Type: ${latestMessage.parsed.messageType || "Unknown"}`);
-            console.log(`   Issuer: ${latestMessage.parsed.issuer || "Unknown"}`);
-            console.log(`   Request ID: ${latestMessage.parsed.id || "Unknown"}`);
-
-            // Log Response-specific information
-            if (latestMessage.parsed.messageType === "Response" && latestMessage.parsed.assertions) {
-              console.log(`\n   🔐 Security Info:`);
-              console.log(`      Response Signed: ${latestMessage.parsed.responseSigned ? "Yes" : "No"}`);
-              console.log(`      Total Assertions: ${latestMessage.parsed.assertions.length}`);
-              console.log(`      Encrypted: ${latestMessage.parsed.assertions.filter(a => a.encrypted).length}`);
-              console.log(`      Signed: ${latestMessage.parsed.assertions.filter(a => a.signed).length}`);
-
-              latestMessage.parsed.assertions.forEach((assertion, idx) => {
-                console.log(`\n   📝 Assertion #${idx + 1}:`);
-                console.log(`      Encrypted: ${assertion.encrypted ? "Yes" : "No"}`);
-                console.log(`      Signed: ${assertion.signed ? "Yes" : "No"}`);
-                if (!assertion.encrypted) {
-                  if (assertion.subject) console.log(`      Subject: ${assertion.subject}`);
-                  if (assertion.attributes && assertion.attributes.length > 0) {
-                    console.log(`      Attributes (${assertion.attributes.length}):`);
-                    assertion.attributes.forEach(attr => {
-                      console.log(`         - ${attr.name}${attr.friendlyName ? ` (${attr.friendlyName})` : ""}: ${attr.values.join(", ")}`);
-                    });
-                  }
-                }
-              });
-            }
-
-            // Redirect to the home page to show the decoded message
-            return Response.redirect(new URL("/", req.url).toString(), 302);
-          } catch (error) {
-            console.error("Error processing GET request:", error);
-            return new Response(`Error: ${error}`, { status: 500 });
-          }
+          const url = new URL(req.url);
+          return receive(
+            req,
+            url.searchParams.get("SAMLRequest") ?? url.searchParams.get("SAMLResponse"),
+            "GET",
+            url.searchParams.get("RelayState") || undefined,
+          );
         },
-
         POST: async (req) => {
-          try {
-            const formData = await req.formData();
-            const samlRequest = formData.get("SAMLRequest") as string;
-            const samlResponse = formData.get("SAMLResponse") as string;
-            const relayState = (formData.get("RelayState") as string) || undefined;
-
-            const samlMessage = samlRequest || samlResponse;
-            if (!samlMessage) {
-              return new Response("No SAMLRequest or SAMLResponse parameter found", { status: 400 });
-            }
-
-            console.log("\n📨 Received SAML message via POST binding");
-            console.log(`   RelayState: ${relayState || "(none)"}`);
-
-            latestMessage = await decodeSAMLMessage(samlMessage, "POST", relayState);
-
-            console.log(`   Message Type: ${latestMessage.parsed.messageType || "Unknown"}`);
-            console.log(`   Issuer: ${latestMessage.parsed.issuer || "Unknown"}`);
-            console.log(`   Request ID: ${latestMessage.parsed.id || "Unknown"}`);
-
-            // Log Response-specific information
-            if (latestMessage.parsed.messageType === "Response" && latestMessage.parsed.assertions) {
-              console.log(`\n   🔐 Security Info:`);
-              console.log(`      Response Signed: ${latestMessage.parsed.responseSigned ? "Yes" : "No"}`);
-              console.log(`      Total Assertions: ${latestMessage.parsed.assertions.length}`);
-              console.log(`      Encrypted: ${latestMessage.parsed.assertions.filter(a => a.encrypted).length}`);
-              console.log(`      Signed: ${latestMessage.parsed.assertions.filter(a => a.signed).length}`);
-
-              latestMessage.parsed.assertions.forEach((assertion, idx) => {
-                console.log(`\n   📝 Assertion #${idx + 1}:`);
-                console.log(`      Encrypted: ${assertion.encrypted ? "Yes" : "No"}`);
-                console.log(`      Signed: ${assertion.signed ? "Yes" : "No"}`);
-                if (!assertion.encrypted) {
-                  if (assertion.subject) console.log(`      Subject: ${assertion.subject}`);
-                  if (assertion.attributes && assertion.attributes.length > 0) {
-                    console.log(`      Attributes (${assertion.attributes.length}):`);
-                    assertion.attributes.forEach(attr => {
-                      console.log(`         - ${attr.name}${attr.friendlyName ? ` (${attr.friendlyName})` : ""}: ${attr.values.join(", ")}`);
-                    });
-                  }
-                }
-              });
-            }
-
-            // Redirect to the home page to show the decoded message
-            return Response.redirect(new URL("/", req.url).toString(), 302);
-          } catch (error) {
-            console.error("Error processing POST request:", error);
-            return new Response(`Error: ${error}`, { status: 500 });
-          }
+          const form = await req.formData();
+          const field = (name: string) => {
+            const value = form.get(name);
+            return typeof value === "string" && value !== "" ? value : null;
+          };
+          return receive(req, field("SAMLRequest") ?? field("SAMLResponse"), "POST", field("RelayState") ?? undefined);
         },
       },
 
@@ -253,6 +221,13 @@ export async function run(argv: string[], ctx: CommandContext) {
   const prefix = profileFlagPrefix(ctx.profile);
   console.log(`✅ SAML Receiver running at http://localhost:${server.port}`);
   console.log(`   Profile: ${ctx.profile} (${responseConfigPath})`);
+  console.log(`   SP entityID: ${sp.settings.entityId}`);
+  console.log(`   SP ACS URL:  ${sp.settings.acsUrl}`);
+  console.log(`   IdP metadata: ${sp.settings.idpMetadata ?? "(none: Responses are decoded but not verified)"}`);
+  sp.idp()?.then(
+    (idp) => console.log(`   IdP: ${idp.entityId} (${idp.signingCertificatesPem.length} signing certificate(s))`),
+    (error) => console.error(`   ⚠️  IdP metadata: ${(error as Error).message}`),
+  );
   console.log(`\n📍 Send SAML messages to: http://localhost:${server.port}/receive`);
   console.log(`\nExample commands:`);
   console.log(`  ${BIN} ${prefix}authn -d http://localhost:${server.port}/receive`);
