@@ -16,6 +16,8 @@
  *         nameIDFormat: "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress",
  *     },
  *     idp: {
+ *         // Optional: read entityID, endpoints and signing certs from the IdP's metadata.
+ *         // metadata: "https://your-idp.example.com/metadata",
  *         ssoUrl: "https://your-idp.example.com",
  *         entityId: "https://your-idp.example.com",
  *     },
@@ -38,6 +40,12 @@ export interface SAMLConfig {
 
     // Identity Provider (IdP) configuration
     idp: {
+        /**
+         * IdP metadata, as an http(s) URL or a file path. When set, the IdP's
+         * entityID, SSO/SLO endpoints and signing certificates come from it,
+         * and ssoUrl defaults to its SSO endpoint for the chosen binding.
+         */
+        metadata?: string;
         ssoUrl: string;
         entityId: string;
     };

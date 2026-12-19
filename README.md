@@ -107,7 +107,8 @@ Usage: saml-tool authn [options]
 
 Options:
   -b, --binding <POST|GET>      Binding type (default: POST)
-  -d, --destination <url>        IdP SSO URL destination
+  -d, --destination <url>       IdP SSO URL destination (default: from --idp-metadata, else config)
+      --idp-metadata <url|file> IdP metadata: sets the IdP entityID and the SSO URL for the binding
   -e, --entityId <id>           SP entity ID
   -a, --acsUrl <url>            Assertion Consumer Service URL
   -o, --output <type>           Output type: url, html, xml, browser (default: browser)
@@ -116,6 +117,29 @@ Options:
   -p, --isPassive               Passive authentication
   -c, --config <file>           Load configuration from file
   -h, --help                    Show this help message
+```
+
+## Testing an IdP (Service Provider mode)
+
+saml-tool can act as a test SP against a real IdP.
+
+### IdP metadata
+
+Point any SP-side command at the IdP's metadata with `--idp-metadata <url|file>`,
+or set `idp.metadata` in the profile's `saml-config.ts`. saml-tool reads the
+IdP's entityID, its SSO and SLO endpoints with their bindings, and **every**
+signing certificate (a `KeyDescriptor` with `use="signing"` or no `use`; two
+during a key rotation). With metadata, `-d` defaults to the SSO endpoint for
+the chosen binding. A document outside the metadata namespace, without an
+entityID, or carrying a DOCTYPE is refused.
+
+```bash
+# See what the IdP publishes
+saml-tool metadata inspect https://idp.example.com/saml/app_123/metadata
+saml-tool metadata inspect ./idp-metadata.xml --json
+
+# Sign on with the SSO endpoint taken from the metadata
+saml-tool authn -b GET --idp-metadata https://idp.example.com/saml/app_123/metadata
 ```
 
 ## Examples
@@ -188,7 +212,7 @@ bun run authn:xml
 
 ### HTTP-Redirect (GET) Binding
 
-- Deflates, base64 encodes, and URL encodes the SAML request
+- Deflates and base64 encodes the SAML request, which the query string then URL-encodes (once)
 - Creates a redirect URL with the request as a query parameter
 - Suitable for smaller SAML requests due to URL length limitations
 

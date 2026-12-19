@@ -7,7 +7,7 @@ import {
   buildRedirectUrl,
   buildPostForm,
 } from "../../lib/saml-lib";
-import { BIN, loadSamlConfig, openHtmlInBrowser, openInBrowser } from "../util";
+import { BIN, applyIdpMetadata, loadSamlConfig, openHtmlInBrowser, openInBrowser } from "../util";
 import { getProfilePaths, type CommandContext } from "../profiles";
 
 export async function run(argv: string[], ctx: CommandContext) {
@@ -22,6 +22,9 @@ export async function run(argv: string[], ctx: CommandContext) {
       destination: {
         type: "string",
         short: "d",
+      },
+      "idp-metadata": {
+        type: "string",
       },
       entityId: {
         type: "string",
@@ -70,7 +73,8 @@ Usage: ${BIN} [--profile <name>] authn [options]
 
 Options:
   -b, --binding <POST|GET>      Binding type (default: POST)
-  -d, --destination <url>        IdP SSO URL destination
+  -d, --destination <url>       IdP SSO URL destination (default: from --idp-metadata, else config)
+      --idp-metadata <url|file> IdP metadata; sets the IdP entityID and the SSO URL for the binding
   -e, --entityId <id>           SP entity ID
   -a, --acsUrl <url>            Assertion Consumer Service URL
   -o, --output <type>           Output type: url, html, xml, browser (default: browser)
@@ -86,6 +90,9 @@ Examples:
 
   # Generate GET binding URL
   ${BIN} authn -b GET -d https://idp.example.com/sso -o url
+
+  # Discover the IdP's SSO endpoint from its metadata
+  ${BIN} authn -b GET --idp-metadata https://idp.example.com/saml/app_123/metadata
 
   # Output raw XML
   ${BIN} authn -o xml
@@ -120,6 +127,12 @@ Examples:
   }
   if (values.binding === "POST" || values.binding === "GET") {
     config.request.binding = values.binding;
+  }
+  try {
+    await applyIdpMetadata(config, values["idp-metadata"], Boolean(values.destination));
+  } catch (error) {
+    console.error(`Error loading IdP metadata: ${(error as Error).message}`);
+    process.exit(1);
   }
   if (values.forceAuthn) {
     config.request.forceAuthn = true;

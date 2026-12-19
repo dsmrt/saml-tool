@@ -3,6 +3,7 @@ import { unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SAMLConfig } from "../lib/saml-config";
+import { bindingUri, endpointFor, loadIdpMetadata, type IdpDescriptor } from "../lib/idp-metadata";
 import { config as exampleConfig } from "../examples/example-config";
 import { DEFAULT_PROFILE, getProfilePaths } from "./profiles";
 
@@ -55,4 +56,33 @@ export async function openHtmlInBrowser(html: string, prefix: string): Promise<s
   await openInBrowser(tmpFile);
   setTimeout(() => unlink(tmpFile).catch(() => {}), 5000);
   return tmpFile;
+}
+
+/**
+ * Overlay IdP metadata onto an SP config: the IdP's entityID always, and the
+ * SSO URL for `config.request.binding` unless `explicitDestination` says the
+ * user gave one with -d. Returns the parsed metadata, or undefined when
+ * neither `source` nor the config names any.
+ */
+export async function applyIdpMetadata(
+  config: SAMLConfig,
+  source: string | undefined,
+  explicitDestination: boolean,
+): Promise<IdpDescriptor | undefined> {
+  const from = source ?? config.idp.metadata;
+  if (!from) return undefined;
+  const idp = await loadIdpMetadata(from);
+  config.idp.metadata = from;
+  config.idp.entityId = idp.entityId;
+  if (!explicitDestination) {
+    const endpoint = endpointFor(idp.ssoEndpoints, config.request.binding);
+    if (!endpoint) {
+      const advertised = idp.ssoEndpoints.map((e) => e.binding).join(", ") || "none";
+      throw new Error(
+        `IdP metadata has no SingleSignOnService for ${bindingUri(config.request.binding)} (advertised: ${advertised}). Pass -d, or pick another binding with -b.`,
+      );
+    }
+    config.idp.ssoUrl = endpoint.location;
+  }
+  return idp;
 }

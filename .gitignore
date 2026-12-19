@@ -40,3 +40,4 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # Generated cert/key material for SAML signing
 certs/
 *.pem
+!test/fixtures/keys/*.pem

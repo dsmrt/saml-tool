@@ -7,7 +7,8 @@ import {
     type MetadataKey,
     type SamlBinding,
 } from "../../lib/metadata-lib";
-import { BIN } from "../util";
+import { describeIdp, loadIdpMetadata } from "../../lib/idp-metadata";
+import { BIN, loadSamlConfig } from "../util";
 import { getProfilePaths, type CommandContext, type ProfilePaths } from "../profiles";
 
 function renderHelp(profile: string): string {
@@ -21,6 +22,10 @@ using your profile configs as defaults and overlaying CLI flags.
 Usage:
   ${BIN} [--profile <name>] metadata idp [options]
   ${BIN} [--profile <name>] metadata sp  [options]
+  ${BIN} [--profile <name>] metadata inspect [<url|file>] [--json]
+
+'inspect' reads an IdP's metadata (default: the profile's idp.metadata) and
+prints its entityID, SSO/SLO endpoints and signing certificates.
 
 Common options:
   -o, --output <path>           Write XML to file (default: stdout)
@@ -68,8 +73,13 @@ export async function run(argv: string[], ctx: CommandContext) {
         process.exit(mode ? 0 : 1);
     }
 
+    if (mode === "inspect") {
+        await inspect(argv.slice(argv.indexOf(mode) + 1), ctx);
+        return;
+    }
+
     if (mode !== "idp" && mode !== "sp") {
-        console.error(`✖ Unknown mode '${mode}'. Use 'idp' or 'sp'.`);
+        console.error(`✖ Unknown mode '${mode}'. Use 'idp', 'sp' or 'inspect'.`);
         process.exit(1);
     }
 
@@ -261,4 +271,27 @@ async function buildSp(values: CommonValues, profilePaths: ProfilePaths): Promis
 function die(msg: string): never {
     console.error(`✖ ${msg}`);
     process.exit(1);
+}
+
+async function inspect(argv: string[], ctx: CommandContext): Promise<void> {
+    const { values, positionals } = parseArgs({
+        args: argv,
+        options: {
+            json: { type: "boolean", default: false },
+            config: { type: "string", short: "c" },
+        },
+        allowPositionals: true,
+    });
+    const source = positionals[0] ?? (await loadSamlConfig(values.config, ctx.profile)).idp.metadata;
+    if (!source) {
+        console.error("✖ Give a metadata URL or file, or set idp.metadata in the profile's saml-config.ts.");
+        process.exit(1);
+    }
+    try {
+        const idp = await loadIdpMetadata(source);
+        console.log(values.json ? JSON.stringify(idp, null, 2) : `Source: ${source}\n${describeIdp(idp)}`);
+    } catch (error) {
+        console.error(`✖ ${(error as Error).message}`);
+        process.exit(1);
+    }
 }

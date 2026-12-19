@@ -25,6 +25,27 @@ bun cli/index.ts authn -d https://your-idp.com/sso -b POST
 bun cli/index.ts authn -d https://your-idp.com/sso -b GET
 ```
 
+### Discover the IdP from its Metadata
+
+```bash
+# Print the entityID, SSO/SLO endpoints and signing certificates
+saml-tool metadata inspect https://idp.example.com/saml/app_123/metadata
+
+# Send to the SSO endpoint the metadata advertises for the binding
+saml-tool authn -b POST --idp-metadata https://idp.example.com/saml/app_123/metadata
+saml-tool authn -b GET  --idp-metadata ./idp-metadata.xml -o url
+```
+
+Or set it once in the profile's `saml-config.ts`:
+
+```ts
+idp: {
+    metadata: "https://idp.example.com/saml/app_123/metadata",
+    ssoUrl: "https://idp.example.com/sso", // used only without metadata
+    entityId: "https://idp.example.com",   // replaced by the metadata's entityID
+},
+```
+
 ## Custom Configuration
 
 ### Using CLI Arguments
