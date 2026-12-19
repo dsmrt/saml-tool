@@ -1,5 +1,6 @@
 import { FileCode2, Lock, LockOpen, MapPin, Package, ShieldAlert, ShieldCheck } from "lucide-react";
-import type { AssertionInfo, DecodedSAMLMessage } from "../../lib/saml-decoder";
+import type { AssertionInfo } from "../../lib/saml-decoder";
+import type { ReceivedMessage } from "../../lib/service-provider";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,6 +10,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CopyButton } from "@/components/copy-button";
 import { InfoGrid, InfoItem } from "@/components/info-item";
 import { SpResponseCard } from "@/components/sp-response-card";
+import { VerificationCard } from "@/components/verification-card";
+import { LogoutAnswerCard } from "@/components/logout-answer-card";
 import { formatXML } from "@/lib/xml";
 
 const typeBadgeClass: Record<string, string> = {
@@ -18,13 +21,18 @@ const typeBadgeClass: Record<string, string> = {
   LogoutResponse: "bg-rose-500/15 text-rose-700 dark:text-rose-400",
 };
 
-export function MessageView({ message }: { message: DecodedSAMLMessage }) {
+export function MessageView({ message }: { message: ReceivedMessage }) {
   const { parsed } = message;
   const assertions = parsed.messageType === "Response" ? parsed.assertions : undefined;
   const prettyXml = formatXML(message.xml);
 
   return (
     <div className="flex flex-col gap-6">
+      {message.verification && (
+        <VerificationCard verification={message.verification} what={parsed.messageType ?? "message"} />
+      )}
+      {message.logoutAnswer && <LogoutAnswerCard answer={message.logoutAnswer} />}
+
       <Card>
         <CardHeader>
           <CardTitle>Message Details</CardTitle>

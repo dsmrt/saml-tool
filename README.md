@@ -107,16 +107,205 @@ Usage: saml-tool authn [options]
 
 Options:
   -b, --binding <POST|GET>      Binding type (default: POST)
-  -d, --destination <url>        IdP SSO URL destination
+  -d, --destination <url>       IdP SSO URL destination (default: from --idp-metadata, else config)
+      --idp-metadata <url|file> IdP metadata: sets the IdP entityID and the SSO URL for the binding
   -e, --entityId <id>           SP entity ID
   -a, --acsUrl <url>            Assertion Consumer Service URL
   -o, --output <type>           Output type: url, html, xml, browser (default: browser)
+      --sign / --no-sign        Sign with the SP's key (default: request.sign, else as the IdP's metadata asks)
   -r, --relayState <state>      RelayState parameter
   -f, --forceAuthn              Force authentication
   -p, --isPassive               Passive authentication
   -c, --config <file>           Load configuration from file
   -h, --help                    Show this help message
 ```
+
+## Testing an IdP (Service Provider mode)
+
+saml-tool can act as a test SP against a real IdP.
+
+### IdP metadata
+
+Point any SP-side command at the IdP's metadata with `--idp-metadata <url|file>`,
+or set `idp.metadata` in the profile's `saml-config.ts`. saml-tool reads the
+IdP's entityID, its SSO and SLO endpoints with their bindings, and **every**
+signing certificate (a `KeyDescriptor` with `use="signing"` or no `use`; two
+during a key rotation). With metadata, `-d` defaults to the SSO endpoint for
+the chosen binding. A document outside the metadata namespace, without an
+entityID, or carrying a DOCTYPE is refused.
+
+```bash
+# See what the IdP publishes
+saml-tool metadata inspect https://idp.example.com/saml/app_123/metadata
+saml-tool metadata inspect ./idp-metadata.xml --json
+
+# Sign on with the SSO endpoint taken from the metadata
+saml-tool authn -b GET --idp-metadata https://idp.example.com/saml/app_123/metadata
+```
+
+### Response verification
+
+Start the receiver with the IdP's metadata and it verifies every Response it
+receives, showing a clear **ACCEPTED** or **REJECTED** verdict with one row per
+check, then the decoded XML:
+
+```bash
+saml-tool receiver --idp-metadata https://idp.example.com/saml/app_123/metadata
+```
+
+The SP's entityID and ACS URL default to `sp.entityId` and
+`sp.assertionConsumerServiceURL` from the profile's `saml-config.ts`, else
+`http://localhost:<port>/metadata` and `http://localhost:<port>/receive`
+(override with `--sp-entity-id` and `--acs-url`).
+
+| Check | Passes when |
+| --- | --- |
+| `xml-safety` | no DOCTYPE or entity declarations (XXE, billion laughs), well-formed |
+| `response-root-element`, `response-namespace` | the root is `<samlp:Response>` in the protocol namespace |
+| `signature-present` | the Response or its Assertion carries a `ds:Signature` as a direct child |
+| `signature-valid` | one Reference to that element's own, unique `ID`; transforms enveloped + exclusive c14n only; RSA-SHA256/384/512 over SHA-256/384/512 (SHA-1 refused); verifies against a metadata certificate (never a `KeyInfo` in the message) |
+| `issuer` | the Response's and the Assertion's Issuer are the IdP's entityID |
+| `response-destination` | `Destination` is the ACS URL |
+| `response-in-response-to` | `InResponseTo` is the AuthnRequest's ID (skipped for IdP-initiated; when the Response omits it, the Assertion's `SubjectConfirmationData` must carry it) |
+| `status-success` | StatusCode is `…:status:Success` |
+| `assertion-present`, `assertion-namespace` | exactly one Assertion, in `urn:oasis:names:tc:SAML:2.0:assertion` |
+| `subject-name-id` | the Subject has a NameID |
+| `subject-confirmation` | bearer, `Recipient` is the ACS URL, `NotOnOrAfter` is in the future, `InResponseTo` (if any) is the request's; an Assertion answering a request can't arrive as IdP-initiated |
+| `conditions-window` | now is within `NotBefore`..`NotOnOrAfter` (60 s skew); each bound is optional, but one that's present must be a valid instant |
+| `audience-restriction` | the AudienceRestriction contains the SP entityID |
+| `authn-statement`, `authn-context-class-ref` | an AuthnStatement with SessionIndex, AuthnInstant and a class ref |
+| `attribute-structure` | each attribute is `<Attribute Name=…><AttributeValue>…` |
+| `assertion-replay` | (receiver only) the Assertion's ID hasn't been accepted before; it's remembered until its `NotOnOrAfter` |
+
+### SP-initiated sign-on and InResponseTo
+
+With metadata, the receiver can start sign-on itself: the **Sign on** buttons
+in its UI, or `GET /login?binding=post|redirect&RelayState=…`. It remembers
+each AuthnRequest's ID for 15 minutes, and each is answered **once**:
+
+- the request a Response answers is its `InResponseTo` or, when that's absent,
+  its Assertion's `SubjectConfirmationData/@InResponseTo`;
+- a Response naming an ID the receiver didn't send is refused unread
+  (`unsolicited: …`), and one already answered likewise (`replay: … was
+  already answered at …`);
+- the ID is used up only once a Response's signature verifies, so a forged
+  Response can't burn it before the IdP's real one arrives (its row says
+  `still awaited`);
+- a Response naming no request is IdP-initiated, verified without that check;
+  its Assertion ID is remembered, so posting it again is refused
+  (`assertion-replay`).
+
+Requests sent with `saml-tool authn` come from another process, so the
+receiver doesn't know their IDs: sign on from the receiver to have
+`InResponseTo` checked.
+
+### SP metadata
+
+The receiver serves its own SP metadata at `/metadata`, so the default SP
+entityID (`http://localhost:3000/metadata`) resolves. It lists the ACS URL,
+the SLO URL (`--slo-url`, else the ACS URL: the receiver takes both),
+`AuthnRequestsSigned` (true when requests will be signed: `--sign`, or
+following an IdP whose metadata sets `WantAuthnRequestsSigned`), and the signing
+certificate when there is one: `sp.certificatePath` / `sp.privateKeyPath` in
+`saml-config.ts`, else the profile's `certs/idp-cert.pem` from `saml-tool init`.
+
+```bash
+curl http://localhost:3000/metadata
+```
+
+### Signed AuthnRequests
+
+For IdPs set to `WantAuthnRequestsSigned`, `authn` and the receiver sign with
+the SP's key (the profile's cert from `saml-tool init`, or `sp.certificatePath`
+/ `sp.privateKeyPath`):
+
+- **HTTP-POST:** an enveloped signature on the AuthnRequest: exclusive c14n,
+  RSA-SHA256, `Reference URI="#<ID>"`, right after `Issuer`.
+- **HTTP-Redirect:** `SigAlg` and `Signature` over the exact query, in
+  saml-bindings §3.4.4.1 order: `SAMLRequest`, `RelayState` if present, `SigAlg`.
+
+`--sign` / `--no-sign` decide; without either, `request.sign` in
+`saml-config.ts` does, and without that, requests are signed when the IdP's
+metadata says `WantAuthnRequestsSigned="true"` and there's a key.
+
+```bash
+saml-tool authn -b GET --sign --idp-metadata https://idp.example.com/saml/app_123/metadata
+saml-tool receiver --sign --idp-metadata https://idp.example.com/saml/app_123/metadata
+```
+
+### Single Logout
+
+The receiver is also the SP's SLO URL, and takes logout messages over
+HTTP-POST and HTTP-Redirect. Over HTTP-Redirect, the signature is the
+query's `SigAlg`/`Signature`, and it's verified over the query exactly as
+received.
+
+- **SP-initiated:** the **Log out** buttons, or
+  `GET /logout?binding=post|redirect[&nameId=…&nameIdFormat=…&sessionIndex=…]`,
+  send a LogoutRequest to the IdP's SLO endpoint from metadata. It names the
+  last signed-on subject by default (NameID with its Format, and its
+  SessionIndex), is signed as AuthnRequests are, and its ID is remembered.
+  The LogoutResponse that comes back is verified: signature against the
+  metadata's certificates, `Destination`, `InResponseTo` the request it sent
+  (once), and `StatusCode` Success.
+- **IdP-initiated:** an incoming LogoutRequest's signature and `Destination`
+  are verified. When it's ACCEPTED, **Send LogoutResponse** answers it to the
+  IdP's SLO endpoint with `InResponseTo` its ID, signed when signing is on.
+
+| Check | Passes when |
+| --- | --- |
+| `xml-safety` | no DOCTYPE or entity declarations |
+| `logout-root-element` | a protocol `LogoutRequest` or `LogoutResponse` |
+| `logout-signature` | one enveloped root signature (POST) or a query signature (Redirect) verifies against a metadata certificate; SAML parameter names in a Redirect query must be sent literally (a percent-encoded `SAML%52equest` is refused) |
+| `logout-issuer` | `Issuer` is the IdP's entityID |
+| `logout-destination` | `Destination` is the SLO URL |
+| `logout-freshness` | `IssueInstant` is at most 5 minutes old and not in the future (60 s skew); a LogoutRequest's `NotOnOrAfter` hasn't passed |
+| `logout-replay` | (receiver) a signed LogoutRequest's ID hasn't been received before |
+| `logout-in-response-to` | a LogoutResponse answers a LogoutRequest this SP sent and awaits; only a signed one uses the request up |
+| `logout-status` | a LogoutResponse's StatusCode is Success |
+
+### Headless, for scripts and CI
+
+Every verifying flow runs without a browser, printing JSON and exiting 1 when
+the verdict is REJECTED (2 on a usage error):
+
+```bash
+# Build a request; a script sends it and knows its ID
+saml-tool authn -o json --idp-metadata "$MD"
+# { "id": "_…", "binding": "POST", "destination": "…", "form": { "SAMLRequest": "…", "RelayState": "…" } }
+saml-tool authn -b GET -o json --idp-metadata "$MD"     # { id, binding, destination, url }
+saml-tool logout -o json --idp-metadata "$MD" --name-id ada@example.com
+
+# Verify what the IdP sent back: XML, base64, a form body, or (logout) a Redirect URL
+saml-tool verify response --idp-metadata "$MD" \
+  --acs http://localhost:3000/receive --audience http://localhost:3000/metadata \
+  --in-response-to "$ID" --input response.b64
+# { "outcome": "accepted", "checks": [{ "id": "…", "ok": true, "detail": "…" }, …], "subject": {…}, "attributes": {…} }
+
+saml-tool verify logout --idp-metadata "$MD" --slo http://localhost:3000/receive \
+  --in-response-to "$LOGOUT_ID" --input -
+```
+
+### How the verifier is proven
+
+`bun test` runs the verifier's controls (`test/controls.test.ts`):
+
+- **Negative controls**, each REJECTED for the right check id: unsigned; signed
+  with another key; tampered after signing; RSA-SHA1 or a SHA-1 digest; an
+  XPath transform; signature wrapping (the assertion moved, a duplicate ID, a
+  dangling reference, a wrapper root); DOCTYPE, XXE and billion laughs;
+  expired or not yet valid; wrong audience, Recipient, Destination or Issuer;
+  a status other than Success; an unsolicited or replayed `InResponseTo`.
+- **Positive controls**, ACCEPTED: Responses signed by saml-tool's own IdP
+  side (Response, Assertion, or both), and one signed by `xmlsec1` when it's
+  installed (skipped otherwise).
+- **End to end** (`test/e2e.test.ts`): one receiver plays the IdP and answers
+  another receiver playing the SP, over HTTP on both bindings, and the SP
+  comes back ACCEPTED; a replay is refused.
+
+Check ids are stable, so a failure reads the same wherever it's reported.
+Every field is read from the element the signature covered,
+so signature wrapping (XSW) is rejected. Encrypted assertions aren't supported.
 
 ## Examples
 
@@ -188,7 +377,7 @@ bun run authn:xml
 
 ### HTTP-Redirect (GET) Binding
 
-- Deflates, base64 encodes, and URL encodes the SAML request
+- Deflates and base64 encodes the SAML request, which the query string then URL-encodes (once)
 - Creates a redirect URL with the request as a query parameter
 - Suitable for smaller SAML requests due to URL length limitations
 

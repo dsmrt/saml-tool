@@ -248,6 +248,9 @@ function renderSamlConfig(o: RenderSamlOpts): string {
     },
 
     idp: {
+        // IdP metadata URL or file. When set, the entityID, endpoints and signing
+        // certificates come from it, and ssoUrl defaults to its SSO endpoint.
+        // metadata: "https://idp.example.com/saml/app_123/metadata",
         ssoUrl: ${JSON.stringify(o.ssoUrl)},
         entityId: ${JSON.stringify(o.idpEntityId)},
     },

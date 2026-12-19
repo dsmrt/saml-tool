@@ -25,6 +25,88 @@ bun cli/index.ts authn -d https://your-idp.com/sso -b POST
 bun cli/index.ts authn -d https://your-idp.com/sso -b GET
 ```
 
+### Discover the IdP from its Metadata
+
+```bash
+# Print the entityID, SSO/SLO endpoints and signing certificates
+saml-tool metadata inspect https://idp.example.com/saml/app_123/metadata
+
+# Send to the SSO endpoint the metadata advertises for the binding
+saml-tool authn -b POST --idp-metadata https://idp.example.com/saml/app_123/metadata
+saml-tool authn -b GET  --idp-metadata ./idp-metadata.xml -o url
+```
+
+Or set it once in the profile's `saml-config.ts`:
+
+```ts
+idp: {
+    metadata: "https://idp.example.com/saml/app_123/metadata",
+    ssoUrl: "https://idp.example.com/sso", // used only without metadata
+    entityId: "https://idp.example.com",   // replaced by the metadata's entityID
+},
+```
+
+### Verify the IdP's Responses
+
+```bash
+# The receiver verifies each Response against the IdP's metadata
+saml-tool receiver --idp-metadata https://idp.example.com/saml/app_123/metadata
+
+# Sign on from the receiver, so it checks InResponseTo against the request it sent
+open "http://localhost:3000/login?binding=post&RelayState=/after-login"
+open "http://localhost:3000/login?binding=redirect"
+```
+
+Each request ID is answered once: posting the same Response again is refused
+as a replay (`replay: AuthnRequest "_…" was already answered at …`).
+
+### Signed AuthnRequests
+
+```bash
+# Generate the profile's cert/key once
+saml-tool init
+
+# POST: enveloped XML signature; GET: SigAlg + Signature on the query
+saml-tool authn -b POST --sign --idp-metadata ./idp-metadata.xml -o xml
+saml-tool authn -b GET  --sign --idp-metadata ./idp-metadata.xml -o url
+
+# Never sign, even when the IdP's metadata asks
+saml-tool authn --no-sign --idp-metadata ./idp-metadata.xml
+```
+
+Give the IdP the SP's certificate: it's in the receiver's `/metadata`.
+
+### Single Logout
+
+```bash
+# SP-initiated: log out the last signed-on subject, or a given NameID
+open "http://localhost:3000/logout?binding=post"
+open "http://localhost:3000/logout?binding=redirect&nameId=ada@example.com"
+```
+
+For IdP-initiated logout, point the app's SLO URL at the receiver
+(`http://localhost:3000/receive`). The receiver verifies the IdP's
+LogoutRequest and offers **Send LogoutResponse** to answer it.
+
+### Headless Sign-on Check
+
+```bash
+MD=https://idp.example.com/saml/app_123/metadata
+REQ=$(saml-tool authn -o json --idp-metadata "$MD" -r /after-login)
+ID=$(jq -r .id <<<"$REQ")
+
+# Post it to the IdP with a session, as a browser would
+curl -s -X POST "$(jq -r .destination <<<"$REQ")" \
+  -H "Cookie: session=$TOKEN" \
+  --data-urlencode "SAMLRequest=$(jq -r .form.SAMLRequest <<<"$REQ")" \
+  --data-urlencode "RelayState=/after-login" -o idp-form.html
+
+# Verify the Response in the IdP's form; exit 1 when REJECTED
+sed -n 's/.*name="SAMLResponse" value="\([^"]*\)".*/\1/p' idp-form.html |
+  saml-tool verify response --idp-metadata "$MD" --in-response-to "$ID" \
+    --acs http://localhost:3000/receive --audience http://localhost:3000/metadata --input -
+```
+
 ## Custom Configuration
 
 ### Using CLI Arguments

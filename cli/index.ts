@@ -19,6 +19,14 @@ const COMMANDS: Record<string, Command> = {
     summary: "Build and send a SAML AuthnRequest (SP → IdP)",
     load: () => import("./commands/authn"),
   },
+  logout: {
+    summary: "Build and send an SP LogoutRequest (SP-initiated Single Logout)",
+    load: () => import("./commands/logout"),
+  },
+  verify: {
+    summary: "Verify a Response or logout message headless: JSON out, exit 1 if REJECTED",
+    load: () => import("./commands/verify"),
+  },
   response: {
     summary: "Build, sign and POST a SAML Response (IdP → SP)",
     load: () => import("./commands/response"),
