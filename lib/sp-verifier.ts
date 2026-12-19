@@ -31,7 +31,9 @@ export type CheckId =
   | "audience-restriction"
   | "authn-statement"
   | "authn-context-class-ref"
-  | "attribute-structure";
+  | "attribute-structure"
+  /** Added by the ServiceProvider, which remembers accepted Assertion IDs. */
+  | "assertion-replay";
 
 export interface Check<Id extends string = CheckId> {
   readonly id: Id;
@@ -59,6 +61,9 @@ export interface ResponseVerification {
   readonly inResponseTo?: string;
   /** Which element the signature covered. */
   readonly signedElement?: "Response" | "Assertion";
+  /** The verified Assertion's ID, and until when it may be used (its earliest NotOnOrAfter). */
+  readonly assertionId?: string;
+  readonly assertionExpiresAt?: Date;
 }
 
 export interface ResponseExpectations {
@@ -277,6 +282,12 @@ export function verifySamlResponse(xml: string, expected: ResponseExpectations):
   // ----------------------------------------------------------- InResponseTo
   if (expected.inResponseTo === undefined) {
     checks.skip("response-in-response-to", inResponseTo ? `not checked: InResponseTo="${inResponseTo}"` : "IdP-initiated (no InResponseTo)");
+  } else if (inResponseTo === undefined) {
+    // InResponseTo is optional on <Response>; the Assertion's SubjectConfirmationData must then carry it.
+    checks.pass(
+      "response-in-response-to",
+      `the Response carries no InResponseTo; expected "${expected.inResponseTo}" is checked on SubjectConfirmationData (subject-confirmation)`,
+    );
   } else if (inResponseTo !== expected.inResponseTo) {
     checks.fail("response-in-response-to", `InResponseTo="${inResponseTo ?? ""}", expected "${expected.inResponseTo}"`);
   } else {
@@ -314,6 +325,8 @@ export function verifySamlResponse(xml: string, expected: ResponseExpectations):
     responseId,
     inResponseTo,
     signedElement,
+    assertionId: attr(verifiedAssertion, "ID"),
+    assertionExpiresAt: assertionExpiry(verifiedAssertion),
   });
 }
 
@@ -362,6 +375,14 @@ function verifySubject(
       const wanted = expected.inResponseTo ?? responseInResponseTo;
       if (dataInResponseTo !== undefined && wanted !== undefined && dataInResponseTo !== wanted) {
         issues.push(`SubjectConfirmationData/@InResponseTo="${dataInResponseTo}", expected "${wanted}"`);
+      } else if (dataInResponseTo !== undefined && wanted === undefined) {
+        // A signed Assertion answering a request can't be passed off as IdP-initiated by dropping the
+        // (unsigned) Response's InResponseTo.
+        issues.push(
+          `SubjectConfirmationData/@InResponseTo="${dataInResponseTo}" says this Assertion answers an AuthnRequest, but it arrived as IdP-initiated (the Response carries no InResponseTo and none was expected)`,
+        );
+      } else if (dataInResponseTo === undefined && responseInResponseTo === undefined && expected.inResponseTo !== undefined) {
+        issues.push(`neither the Response nor SubjectConfirmationData carries InResponseTo; expected "${expected.inResponseTo}"`);
       }
     }
     if (issues.length === 0) {
@@ -382,20 +403,26 @@ function verifyConditions(assertion: Element, audience: string, now: Date, skewM
     return;
   }
 
-  const notBefore = instant(attr(conditions, "NotBefore"));
-  const notOnOrAfter = instant(attr(conditions, "NotOnOrAfter"));
-  if (!notBefore || !notOnOrAfter) {
-    checks.fail(
-      "conditions-window",
-      `Conditions NotBefore="${attr(conditions, "NotBefore") ?? ""}" NotOnOrAfter="${attr(conditions, "NotOnOrAfter") ?? ""}"; both must be valid instants`,
-    );
-  } else if (now.getTime() + skewMs < notBefore.getTime() || now.getTime() - skewMs >= notOnOrAfter.getTime()) {
-    checks.fail(
-      "conditions-window",
-      `now=${now.toISOString()} is outside [${notBefore.toISOString()}, ${notOnOrAfter.toISOString()}) with ${skewMs / 1000}s skew`,
-    );
+  // NotBefore and NotOnOrAfter are each optional (saml-core §2.5.1); a bound that's present must hold.
+  const rawNotBefore = attr(conditions, "NotBefore");
+  const rawNotOnOrAfter = attr(conditions, "NotOnOrAfter");
+  const notBefore = instant(rawNotBefore);
+  const notOnOrAfter = instant(rawNotOnOrAfter);
+  const window: string[] = [];
+  if (rawNotBefore !== undefined && !notBefore) window.push(`Conditions/@NotBefore="${rawNotBefore}" is not a valid xs:dateTime`);
+  if (rawNotOnOrAfter !== undefined && !notOnOrAfter) window.push(`Conditions/@NotOnOrAfter="${rawNotOnOrAfter}" is not a valid xs:dateTime`);
+  if (notBefore && now.getTime() + skewMs < notBefore.getTime()) {
+    window.push(`not yet valid: NotBefore=${notBefore.toISOString()} is after now=${now.toISOString()} (${skewMs / 1000}s skew allowed)`);
+  }
+  if (notOnOrAfter && now.getTime() - skewMs >= notOnOrAfter.getTime()) {
+    window.push(`expired: NotOnOrAfter=${notOnOrAfter.toISOString()} is not after now=${now.toISOString()} (${skewMs / 1000}s skew allowed)`);
+  }
+  if (window.length > 0) {
+    checks.fail("conditions-window", window.join("; "));
   } else {
-    checks.pass("conditions-window", `[${notBefore.toISOString()}, ${notOnOrAfter.toISOString()}) contains now`);
+    const from = notBefore ? `[${notBefore.toISOString()}` : "(no NotBefore";
+    const to = notOnOrAfter ? `${notOnOrAfter.toISOString()})` : "no NotOnOrAfter)";
+    checks.pass("conditions-window", `${from}, ${to} contains now`);
   }
 
   // Each AudienceRestriction must name this SP (saml-core §2.5.1.4: they are ANDed).
@@ -445,7 +472,8 @@ function verifyAuthnStatement(assertion: Element, checks: CheckList<CheckId>): {
 }
 
 function verifyAttributes(assertion: Element, checks: CheckList<CheckId>): Record<string, string[]> {
-  const attributes: Record<string, string[]> = {};
+  // A Map, not {}: an attribute may be named "constructor" or "__proto__".
+  const attributes = new Map<string, string[]>();
   const statements = childElementsByLocalName(assertion, "AttributeStatement");
   for (const statement of statements) {
     const elements = childElementsByLocalName(statement, "Attribute");
@@ -465,14 +493,28 @@ function verifyAttributes(assertion: Element, checks: CheckList<CheckId>): Recor
       }
       const values = childElementsByLocalName(attribute, "AttributeValue").map((value) => value.textContent ?? "");
       if (values.length === 0) checks.fail("attribute-structure", `<Attribute Name="${name}"> has no <AttributeValue> children`);
-      attributes[name] = [...(attributes[name] ?? []), ...values];
+      attributes.set(name, [...(attributes.get(name) ?? []), ...values]);
     }
   }
   if (!checks.failed("attribute-structure")) {
     checks.pass(
       "attribute-structure",
-      statements.length === 0 ? "no AttributeStatement" : `${Object.keys(attributes).length} attribute(s), each <Attribute Name><AttributeValue>`,
+      statements.length === 0 ? "no AttributeStatement" : `${attributes.size} attribute(s), each <Attribute Name><AttributeValue>`,
     );
   }
-  return attributes;
+  // Object.fromEntries defines own properties, so "__proto__" stays an ordinary key.
+  return Object.fromEntries(attributes);
+}
+
+/** The earliest NotOnOrAfter among the Assertion's Conditions and bearer SubjectConfirmationData. */
+function assertionExpiry(assertion: Element): Date | undefined {
+  const [conditions] = childElementsByLocalName(assertion, "Conditions");
+  const [subject] = childElementsByLocalName(assertion, "Subject");
+  const data = subject
+    ? childElementsByLocalName(subject, "SubjectConfirmation").flatMap((c) => childElementsByLocalName(c, "SubjectConfirmationData"))
+    : [];
+  const times = [conditions, ...data]
+    .map((element) => (element ? instant(attr(element, "NotOnOrAfter")) : undefined))
+    .filter((time): time is Date => time !== undefined);
+  return times.length === 0 ? undefined : new Date(Math.min(...times.map((t) => t.getTime())));
 }

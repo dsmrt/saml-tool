@@ -119,3 +119,55 @@ describe("other rejections (see test/controls.test.ts for the full set of contro
     expect(checks).not.toContain("assertion-present");
   });
 });
+
+describe("review regressions", () => {
+  const resign = (xml: string) => rawSign(xml, { element: "Response", id: "_resp_1" });
+
+  test('attributes named "constructor", "toString" or "__proto__" are ordinary attributes, not a crash', () => {
+    const attributes = JSON.parse('{"constructor":"c","toString":"t","__proto__":"p"}');
+    const result = verify(signedResponse({ attributes }));
+    expect(failed(result)).toEqual([]);
+    expect(Object.hasOwn(result.attributes!, "__proto__")).toBe(true);
+    expect(result.attributes!["constructor"]).toEqual(["c"]);
+    expect(result.attributes!["toString"]).toEqual(["t"]);
+    expect(Object.getPrototypeOf(result.attributes)).toBe(Object.prototype);
+  });
+
+  test("Conditions with only NotOnOrAfter, or only NotBefore, or neither, is accepted (both are optional)", () => {
+    for (const drop of [/ NotBefore="[^"]+"/, / NotOnOrAfter="[^"]+"/]) {
+      const xml = resign(unsignedResponse().replace(/<saml:Conditions[^>]*>/, (tag) => tag.replace(drop, "")));
+      const result = verify(xml);
+      expect(failed(result)).toEqual([]);
+      expect(result.checks.find((c) => c.id === "conditions-window")?.detail).toMatch(/no Not(Before|OnOrAfter)/);
+    }
+    const bare = resign(unsignedResponse().replace(/<saml:Conditions[^>]*>/, "<saml:Conditions>"));
+    expect(failed(verify(bare))).toEqual([]);
+  });
+
+  test("a Conditions bound that's present but malformed, or passed, says which", () => {
+    const malformed = resign(unsignedResponse().replace(/(<saml:Conditions[^>]*)NotBefore="[^"]+"/, '$1NotBefore="yesterday"'));
+    const result = verify(malformed);
+    expect(failed(result)).toEqual(["conditions-window"]);
+    expect(result.checks.find((c) => c.id === "conditions-window")?.detail).toBe('Conditions/@NotBefore="yesterday" is not a valid xs:dateTime');
+    const later = verify(signedResponse(), { now: new Date(Date.now() + 10 * 60_000) });
+    expect(later.checks.find((c) => c.id === "conditions-window")?.detail).toMatch(/^expired: NotOnOrAfter=/);
+  });
+
+  test("an Assertion answering a request can't arrive as IdP-initiated", () => {
+    // Signed Assertion, root InResponseTo stripped, and no request expected.
+    const xml = signedResponse({ signing: { signResponse: false, signAssertion: true } }).replace(/ InResponseTo="[^"]+"/, "");
+    const result = verify(xml, { inResponseTo: undefined });
+    expect(failed(result)).toEqual(["subject-confirmation"]);
+    expect(result.checks.find((c) => c.id === "subject-confirmation")?.detail).toContain(
+      `SubjectConfirmationData/@InResponseTo="${REQUEST_ID}" says this Assertion answers an AuthnRequest, but it arrived as IdP-initiated`,
+    );
+  });
+
+  test("an expected request that neither the Response nor its Assertion names is rejected", () => {
+    const xml = signedResponse({ inResponseTo: undefined });
+    const result = verify(xml);
+    expect(result.checks.find((c) => c.id === "subject-confirmation")?.detail).toContain(
+      `neither the Response nor SubjectConfirmationData carries InResponseTo; expected "${REQUEST_ID}"`,
+    );
+  });
+});
