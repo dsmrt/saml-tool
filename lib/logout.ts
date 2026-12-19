@@ -86,47 +86,108 @@ const REDIRECT_ALGORITHMS: Record<string, string> = {
   [SIGNATURE_ALGORITHMS.RSA_SHA512]: "RSA-SHA512",
 };
 
+const SAML_QUERY_PARAMETERS = ["SAMLRequest", "SAMLResponse", "RelayState", "SigAlg", "Signature"] as const;
+
+interface QuerySegment {
+  /** The segment exactly as received, e.g. `SAMLRequest=fZJb...%3D`. */
+  readonly raw: string;
+  readonly name: string;
+  /** The decoded value. */
+  readonly value: string;
+}
+
+export interface RedirectQuery {
+  /** SAMLRequest or SAMLResponse: the segment the signature covers and the message is read from. */
+  readonly message?: QuerySegment;
+  readonly relayState?: QuerySegment;
+  readonly sigAlg?: QuerySegment;
+  readonly signature?: QuerySegment;
+  /** Why the query can't be trusted, when it can't. */
+  readonly problem?: string;
+}
+
+const decode = (text: string) => {
+  try {
+    return decodeURIComponent(text.replace(/\+/g, " "));
+  } catch {
+    return text;
+  }
+};
+
+/**
+ * Splits an HTTP-Redirect query (as received, no leading `?`) into its SAML
+ * parameters, so the signature is checked over, and the message read from,
+ * the same segment. A SAML parameter whose *name* is percent-encoded
+ * (`SAML%52equest`) is refused: a URL decoder reads it as `SAMLRequest`, but
+ * it isn't the segment a signature over the raw query would cover.
+ */
+export function parseRedirectQuery(rawQuery: string): RedirectQuery {
+  const segments = rawQuery
+    .split("&")
+    .filter((segment) => segment !== "")
+    .map((raw) => {
+      const eq = raw.indexOf("=");
+      const rawName = eq === -1 ? raw : raw.slice(0, eq);
+      return { raw, rawName, name: decode(rawName), value: decode(eq === -1 ? "" : raw.slice(eq + 1)) };
+    });
+  const known = (name: string) => (SAML_QUERY_PARAMETERS as readonly string[]).includes(name);
+
+  const encoded = segments.find((segment) => known(segment.name) && segment.rawName !== segment.name);
+  if (encoded) {
+    return {
+      problem: `the query parameter name "${encoded.rawName}" is percent-encoded and decodes to "${encoded.name}"; SAML parameter names must be sent literally, so this one is refused (a signature over the query would cover a different ${encoded.name} than the one read)`,
+    };
+  }
+  for (const name of SAML_QUERY_PARAMETERS) {
+    const count = segments.filter((segment) => segment.name === name).length;
+    if (count > 1) return { problem: `${name} appears ${count} times in the query; it must appear once` };
+  }
+  const named = (name: string) => segments.find((segment) => segment.name === name);
+  const request = named("SAMLRequest");
+  const response = named("SAMLResponse");
+  if (request && response) return { problem: "the query carries both SAMLRequest and SAMLResponse; it must carry one" };
+  return { message: request ?? response, relayState: named("RelayState"), sigAlg: named("SigAlg"), signature: named("Signature") };
+}
+
 /**
  * Verifies an HTTP-Redirect message's `SigAlg`/`Signature` (saml-bindings
  * §3.4.4.1). `rawQuery` is the query string exactly as received (no leading
  * `?`): the signature is over its octets, not over re-encoded values.
  */
 export function verifyRedirectSignature(rawQuery: string, certificates: readonly string[]): SignatureResult {
-  const segments = rawQuery.split("&").filter((segment) => segment !== "");
-  const named = (name: string) => segments.filter((segment) => segment.split("=")[0] === name);
-  for (const name of ["SAMLRequest", "SAMLResponse", "RelayState", "SigAlg", "Signature"]) {
-    if (named(name).length > 1) return { status: "invalid", reason: `${name} appears more than once in the query` };
+  const query = parseRedirectQuery(rawQuery);
+  if (query.problem) return { status: "invalid", reason: query.problem };
+  const { message, relayState, sigAlg, signature } = query;
+  if (!signature && !sigAlg) return { status: "absent" };
+  if (!signature || !sigAlg) {
+    return { status: "invalid", reason: `the query has ${signature ? "Signature" : "SigAlg"} without ${signature ? "SigAlg" : "Signature"}` };
   }
-  const message = [...named("SAMLRequest"), ...named("SAMLResponse")];
-  const [sigAlgSegment] = named("SigAlg");
-  const [signatureSegment] = named("Signature");
-  if (!signatureSegment && !sigAlgSegment) return { status: "absent" };
-  if (!signatureSegment || !sigAlgSegment) return { status: "invalid", reason: "the query has SigAlg or Signature without the other" };
-  if (message.length !== 1) return { status: "invalid", reason: "the query must carry exactly one SAMLRequest or SAMLResponse" };
+  if (!message) return { status: "invalid", reason: "the query carries no SAMLRequest or SAMLResponse" };
 
-  const params = new URLSearchParams(rawQuery);
-  const sigAlg = params.get("SigAlg") ?? "";
-  const algorithm = REDIRECT_ALGORITHMS[sigAlg];
+  const algorithm = REDIRECT_ALGORITHMS[sigAlg.value];
   if (!algorithm) {
     return {
       status: "invalid",
-      reason: `SigAlg "${sigAlg}" is not RSA-SHA256/384/512${/sha1/i.test(sigAlg) ? " (SHA-1 is refused)" : ""}`,
+      reason: `SigAlg "${sigAlg.value}" is not RSA-SHA256/384/512${/sha1/i.test(sigAlg.value) ? " (SHA-1 is refused)" : ""}`,
     };
   }
   if (certificates.length === 0) return { status: "invalid", reason: "there is no pinned IdP certificate to verify it with" };
 
-  const octets = [message[0]!, ...named("RelayState"), sigAlgSegment].join("&");
-  const signature = params.get("Signature") ?? "";
+  // saml-bindings §3.4.4.1: the signed octets are these segments as received, in this order.
+  const octets = [message.raw, ...(relayState ? [relayState.raw] : []), sigAlg.raw].join("&");
   for (const [index, certificate] of certificates.entries()) {
     try {
-      if (createVerify(algorithm).update(octets, "utf8").verify(certificate, signature, "base64")) {
-        return { status: "valid", certificateIndex: index, signatureAlgorithm: sigAlg };
+      if (createVerify(algorithm).update(octets, "utf8").verify(certificate, signature.value, "base64")) {
+        return { status: "valid", certificateIndex: index, signatureAlgorithm: sigAlg.value };
       }
     } catch {
       // try the next certificate
     }
   }
-  return { status: "invalid", reason: `the query signature verifies against none of the ${certificates.length} pinned certificate(s)` };
+  return {
+    status: "invalid",
+    reason: `the query signature (${sigAlg.value.replace(/^.*#/, "")}) over "${message.name}${relayState ? "&RelayState" : ""}&SigAlg" verifies against none of the ${certificates.length} pinned certificate(s): signed with another key, or the query was changed after signing`,
+  };
 }
 
 // ---------------------------------------------------------------- verifying

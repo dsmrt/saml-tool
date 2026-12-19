@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createSign } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
-import { verifyLogoutMessage, type LogoutCheckId, type LogoutExpectations, type LogoutVerification } from "./logout";
+import { parseRedirectQuery, verifyLogoutMessage, verifyRedirectSignature, type LogoutCheckId, type LogoutExpectations, type LogoutVerification } from "./logout";
 import { ServiceProvider } from "./service-provider";
 import { prepareLogoutRequest, prepareLogoutResponse } from "./sp-requests";
 import { Namespace, childElements, parseXml } from "./xml";
@@ -189,5 +189,43 @@ describe("ServiceProvider logout", () => {
     const verification = await provider.receiveLogout(idpLogoutRequest("POST", ATTACKER).xml);
     expect(verification.outcome).toBe("rejected");
     expect(provider.answerLogout(verification as LogoutVerification)).rejects.toThrow(/accepted/);
+  });
+});
+
+describe("HTTP-Redirect query parsing (signature bypass)", () => {
+  const signedQuery = () => new URL(idpLogoutRequest("GET").message.url!).search.slice(1);
+  const forged = prepareLogoutRequest(
+    { issuer: IDP_ENTITY_ID, nameId: "grace@example.com" },
+    { binding: "GET", destination: SLO_URL, id: "_forged" },
+  ).message.url!;
+  const forgedValue = new URL(forged).search.slice(1).split("&")[0]!.split("=")[1]!;
+  const detail = (result: LogoutVerification) => result.checks.find((c) => c.id === "logout-signature")?.detail ?? "";
+
+  test("a percent-encoded SAMLRequest name in front of a signed query is refused, saying why", () => {
+    const attack = `SAML%52equest=${forgedValue}&${signedQuery()}`;
+    // A URL decoder reads the forged message...
+    expect(new URLSearchParams(attack).get("SAMLRequest")).not.toBe(new URLSearchParams(signedQuery()).get("SAMLRequest"));
+    const forgedXml = inflateRawSync(Buffer.from(new URLSearchParams(attack).get("SAMLRequest")!, "base64")).toString("utf8");
+    // ...but the signature check refuses the query.
+    const result = verifyLogoutMessage(forgedXml, expected({ rawQuery: attack }));
+    expect(failed(result)).toEqual(["logout-signature"]);
+    expect(detail(result)).toContain('"SAML%52equest" is percent-encoded and decodes to "SAMLRequest"');
+  });
+
+  test("a parameter given twice, or both SAMLRequest and SAMLResponse, is refused", () => {
+    const query = signedQuery();
+    expect(verifyRedirectSignature(`SAMLRequest=${forgedValue}&${query}`, [IDP.certificate])).toMatchObject({
+      status: "invalid",
+      reason: "SAMLRequest appears 2 times in the query; it must appear once",
+    });
+    expect(verifyRedirectSignature(`SAMLResponse=${forgedValue}&${query}`, [IDP.certificate])).toMatchObject({
+      status: "invalid",
+      reason: expect.stringContaining("both SAMLRequest and SAMLResponse"),
+    });
+  });
+
+  test("the message is read from the segment the signature covers", () => {
+    const query = signedQuery();
+    expect(parseRedirectQuery(query).message?.raw).toBe(query.split("&")[0]);
   });
 });

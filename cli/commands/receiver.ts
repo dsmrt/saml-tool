@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { decodeSAMLMessage } from "../../lib/saml-decoder";
 import { autoPostHtml, type OutgoingMessage } from "../../lib/outgoing";
-import type { LogoutVerification } from "../../lib/logout";
+import { parseRedirectQuery, type LogoutVerification } from "../../lib/logout";
 import { ServiceProvider, logoutAnswerEndpoint, type NotVerified, type ReceivedMessage } from "../../lib/service-provider";
 import type { ResponseVerification } from "../../lib/sp-verifier";
 import {
@@ -185,12 +185,16 @@ export async function run(argv: string[], ctx: CommandContext) {
       "/receive": {
         GET: async (req) => {
           const url = new URL(req.url);
+          const rawQuery = url.search.slice(1);
+          // Read the message from the segment its signature covers (see parseRedirectQuery);
+          // a query that can't be trusted is still decoded, and its verdict says why.
+          const query = parseRedirectQuery(rawQuery);
           return receive(
             req,
-            url.searchParams.get("SAMLRequest") ?? url.searchParams.get("SAMLResponse"),
+            query.message?.value ?? url.searchParams.get("SAMLRequest") ?? url.searchParams.get("SAMLResponse"),
             "GET",
-            url.searchParams.get("RelayState") || undefined,
-            url.search.slice(1),
+            (query.relayState?.value ?? url.searchParams.get("RelayState")) || undefined,
+            rawQuery,
           );
         },
         POST: async (req) => {

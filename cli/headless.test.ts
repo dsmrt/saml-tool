@@ -137,6 +137,13 @@ describe("logout -o json and verify logout", () => {
     expect(run.code).toBe(0);
     expect(run.json()).toMatchObject({ outcome: "accepted", kind: "LogoutRequest", binding: "HTTP-Redirect", nameId: "ada@example.com" });
 
+    // The review's attack: a percent-encoded name smuggling a second, unsigned message.
+    const forged = prepareLogoutRequest({ issuer: IDP_ENTITY_ID, nameId: "grace@example.com" }, { binding: "GET", destination: ACS_URL }).message.url!;
+    const smuggled = message.url!.replace("?", `?SAML%52equest=${new URL(forged).search.slice(1).split("&")[0]!.split("=")[1]}&`);
+    const attack = await cli(["verify", "logout", "--idp-metadata", metadata, "--slo", ACS_URL, "-i", "-"], smuggled);
+    expect(attack.code).toBe(1);
+    expect(attack.json().checks.find((c: { id: string }) => c.id === "logout-signature").detail).toContain("percent-encoded");
+
     const tampered = message.url!.replace(/Signature=[^&]+/, "Signature=AAAA");
     expect((await cli(["verify", "logout", "--idp-metadata", metadata, "--slo", ACS_URL, "-i", "-"], tampered)).code).toBe(1);
   });

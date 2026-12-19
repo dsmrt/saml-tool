@@ -5,6 +5,7 @@
  * signature is over the query, so that is kept as received.
  */
 import { inflateRawSync } from "node:zlib";
+import { parseRedirectQuery } from "./logout";
 
 export interface InboundMessage {
   readonly xml: string;
@@ -35,12 +36,16 @@ export function readInbound(input: string): InboundMessage {
 
   // A URL or a query/form body: name=value pairs.
   const query = /^https?:\/\//i.test(text) ? new URL(text).search.slice(1) : text;
-  if (/(^|&)SAML(Request|Response)=/.test(query)) {
+  if (/(^|&)SAML(Request|Response)=/.test(query) || /(^|&)SAML%/i.test(query)) {
+    // Read the message from the same segment its signature would cover; when the
+    // query can't be trusted, fall back to a plain decode and let verification say why.
+    const parsed = parseRedirectQuery(query);
     const params = new URLSearchParams(query);
-    const { xml, deflated } = decodeSamlValue(params.get("SAMLResponse") ?? params.get("SAMLRequest")!);
+    const value = parsed.message?.value ?? params.get("SAMLResponse") ?? params.get("SAMLRequest")!;
+    const { xml, deflated } = decodeSamlValue(value);
     // An HTTP-Redirect message (deflated, or carrying SigAlg) is signed over its query.
-    const redirect = deflated || /(^|&)(SigAlg|Signature)=/.test(query);
-    return { xml, rawQuery: redirect ? query : undefined, relayState: params.get("RelayState") ?? undefined };
+    const redirect = deflated || parsed.problem !== undefined || /(^|&)(SigAlg|Signature)=/.test(query);
+    return { xml, rawQuery: redirect ? query : undefined, relayState: parsed.relayState?.value ?? params.get("RelayState") ?? undefined };
   }
   return { xml: decodeSamlValue(text).xml };
 }
