@@ -1,7 +1,8 @@
 import { parseArgs } from "node:util";
 import { decodeSAMLMessage } from "../../lib/saml-decoder";
-import { autoPostHtml } from "../../lib/outgoing";
-import { ServiceProvider, type NotVerified, type ReceivedMessage } from "../../lib/service-provider";
+import { autoPostHtml, type OutgoingMessage } from "../../lib/outgoing";
+import type { LogoutVerification } from "../../lib/logout";
+import { ServiceProvider, logoutAnswerEndpoint, type NotVerified, type ReceivedMessage } from "../../lib/service-provider";
 import type { ResponseVerification } from "../../lib/sp-verifier";
 import {
   buildAndSignResponse,
@@ -18,7 +19,7 @@ import { getProfilePaths, profileFlagPrefix, type CommandContext } from "../prof
 
 let latestMessage: ReceivedMessage | null = null;
 
-function logVerification(verification: ResponseVerification | NotVerified) {
+function logVerification(verification: ResponseVerification | LogoutVerification | NotVerified) {
   if (verification.outcome === "not-verified") {
     console.log(`\n   ⚠️  NOT VERIFIED: ${verification.reason}`);
     return;
@@ -27,7 +28,7 @@ function logVerification(verification: ResponseVerification | NotVerified) {
   for (const check of verification.checks) {
     console.log(`      ${check.ok ? "✓" : "✗"} ${check.id}: ${check.detail}`);
   }
-  if (verification.subject) console.log(`   Subject: ${verification.subject.nameId}`);
+  if ("subject" in verification && verification.subject) console.log(`   Subject: ${verification.subject.nameId}`);
 }
 
 function renderHelp(profile: string): string {
@@ -75,6 +76,13 @@ function latestAuthnRequest(): ReceivedAuthnRequest | null {
     protocolBinding: parsed.protocolBinding,
     relayState,
   };
+}
+
+/** Sends the browser on with a message: a redirect for HTTP-Redirect, an auto-posting form for HTTP-POST. */
+function sendOutgoing(message: OutgoingMessage, title: string): Response {
+  return message.url
+    ? Response.redirect(message.url, 302)
+    : new Response(autoPostHtml(message, title), { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
 function htmlError(message: string, status: number, title = "Cannot send SAML Response"): Response {
@@ -129,7 +137,7 @@ export async function run(argv: string[], ctx: CommandContext) {
     isPassive: spConfig?.request.isPassive,
   });
 
-  async function receive(req: Request, encoded: string | null, binding: "GET" | "POST", relayState?: string) {
+  async function receive(req: Request, encoded: string | null, binding: "GET" | "POST", relayState?: string, rawQuery?: string) {
     if (!encoded) return new Response("No SAMLRequest or SAMLResponse parameter found", { status: 400 });
     try {
       const message: ReceivedMessage = await decodeSAMLMessage(encoded, binding, relayState);
@@ -138,9 +146,26 @@ export async function run(argv: string[], ctx: CommandContext) {
       console.log(`   Issuer: ${message.parsed.issuer || "Unknown"}`);
       console.log(`   ID: ${message.parsed.id || "Unknown"}`);
 
-      if (message.parsed.messageType === "Response") {
+      const type = message.parsed.messageType;
+      if (type === "Response") {
         message.verification = await sp.receiveResponse(message.xml);
         logVerification(message.verification);
+      } else if (type === "LogoutRequest" || type === "LogoutResponse") {
+        const verification = await sp.receiveLogout(message.xml, binding === "GET" ? rawQuery : undefined);
+        message.verification = verification;
+        logVerification(verification);
+        if (verification.outcome === "accepted" && verification.kind === "LogoutRequest" && verification.id) {
+          const idp = await sp.requireIdp();
+          const endpoint = logoutAnswerEndpoint(idp, binding);
+          if (endpoint) {
+            message.logoutAnswer = {
+              requestId: verification.id,
+              destination: endpoint.location,
+              binding: endpoint.binding.endsWith("HTTP-POST") ? "POST" : "GET",
+              signed: Boolean(sp.signingKeyFor(idp)),
+            };
+          }
+        }
       }
       latestMessage = message;
       return Response.redirect(new URL("/", req.url).toString(), 302);
@@ -165,6 +190,7 @@ export async function run(argv: string[], ctx: CommandContext) {
             url.searchParams.get("SAMLRequest") ?? url.searchParams.get("SAMLResponse"),
             "GET",
             url.searchParams.get("RelayState") || undefined,
+            url.search.slice(1),
           );
         },
         POST: async (req) => {
@@ -174,6 +200,48 @@ export async function run(argv: string[], ctx: CommandContext) {
             return typeof value === "string" && value !== "" ? value : null;
           };
           return receive(req, field("SAMLRequest") ?? field("SAMLResponse"), "POST", field("RelayState") ?? undefined);
+        },
+      },
+
+      // SP-initiated logout: a LogoutRequest for the last signed-on subject (or ?nameId=…) to the IdP's SLO endpoint.
+      "/logout": {
+        GET: async (req) => {
+          const url = new URL(req.url);
+          const param = (name: string) => url.searchParams.get(name) || undefined;
+          const binding = param("binding") === "redirect" ? "GET" : "POST";
+          try {
+            const { message, signed } = await sp.startLogout(
+              binding,
+              { nameId: param("nameId"), nameIdFormat: param("nameIdFormat"), sessionIndex: param("sessionIndex") },
+              param("RelayState"),
+            );
+            console.log(`\n📤 LogoutRequest ${message.id}${signed ? " (signed)" : ""} via ${binding === "GET" ? "HTTP-Redirect" : "HTTP-POST"} to ${message.destination}`);
+            return sendOutgoing(message, "Logging out");
+          } catch (error) {
+            return htmlError((error as Error).message, 502, "Cannot start logout");
+          }
+        },
+      },
+
+      // Answer the IdP's accepted LogoutRequest (the latest message) with a LogoutResponse.
+      "/logout/respond": {
+        POST: async (req) => {
+          const form = await req.formData();
+          const verification = latestMessage?.verification;
+          if (!latestMessage?.logoutAnswer || !verification || verification.outcome !== "accepted" || !("kind" in verification)) {
+            return htmlError("The latest message is not an accepted LogoutRequest.", 409, "Cannot answer logout");
+          }
+          if (latestMessage.logoutAnswer.requestId !== form.get("requestId")) {
+            return htmlError("A newer message arrived since this page loaded. Go back and try again.", 409, "Cannot answer logout");
+          }
+          try {
+            const { message, signed } = await sp.answerLogout(verification, latestMessage.logoutAnswer.binding, latestMessage.relayState);
+            latestMessage.logoutAnswer = undefined;
+            console.log(`\n📤 LogoutResponse ${message.id}${signed ? " (signed)" : ""} answering ${verification.id} to ${message.destination}`);
+            return sendOutgoing(message, "Answering logout");
+          } catch (error) {
+            return htmlError((error as Error).message, 502, "Cannot answer logout");
+          }
         },
       },
 
@@ -191,9 +259,7 @@ export async function run(argv: string[], ctx: CommandContext) {
           try {
             const message = await sp.startLogin(binding, relayState || undefined);
             console.log(`\n📤 AuthnRequest ${message.id} via ${binding === "GET" ? "HTTP-Redirect" : "HTTP-POST"} to ${message.destination}`);
-            return message.url
-              ? Response.redirect(message.url, 302)
-              : new Response(autoPostHtml(message, "Signing on"), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+            return sendOutgoing(message, "Signing on");
           } catch (error) {
             return htmlError((error as Error).message, 502, "Cannot start sign-on");
           }
@@ -223,6 +289,8 @@ export async function run(argv: string[], ctx: CommandContext) {
             idp,
             idpError,
             pendingRequests: sp.requests.list().map((p) => ({ id: p.id, issuedAt: new Date(p.issuedAt).toISOString(), ...p.info })),
+            pendingLogouts: sp.logouts.list().map((p) => ({ id: p.id, issuedAt: new Date(p.issuedAt).toISOString(), ...p.info })),
+            session: sp.session ?? null,
           });
         },
       },

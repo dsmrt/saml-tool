@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { LogIn, ServerCog } from "lucide-react";
+import { LogIn, LogOut, ServerCog } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,8 @@ export interface SpState {
   } | null;
   idpError?: string;
   pendingRequests: { id: string; issuedAt: string; binding: string; relayState?: string }[];
+  pendingLogouts?: { id: string; issuedAt: string; binding: string; nameId: string }[];
+  session?: { nameId: string; nameIdFormat?: string; sessionIndex?: string } | null;
 }
 
 const shortBinding = (uri: string) => uri.replace(/^.*:HTTP-/, "HTTP-");
@@ -30,6 +32,7 @@ const shortBinding = (uri: string) => uri.replace(/^.*:HTTP-/, "HTTP-");
 export function SpPanel({ refreshKey }: { refreshKey: unknown }) {
   const [state, setState] = useState<SpState | null>(null);
   const [relayState, setRelayState] = useState("/after-login");
+  const [nameId, setNameId] = useState("");
 
   useEffect(() => {
     fetch("/api/sp")
@@ -46,6 +49,13 @@ export function SpPanel({ refreshKey }: { refreshKey: unknown }) {
     window.location.href = `/login?${params}`;
   };
   const advertises = (binding: string) => idp?.ssoEndpoints.some((e) => e.binding.endsWith(binding)) ?? false;
+  const advertisesSlo = (binding: string) => idp?.sloEndpoints.some((e) => e.binding.endsWith(binding)) ?? false;
+  const logoutNameId = nameId || state.session?.nameId || "";
+  const logout = (binding: "post" | "redirect") => {
+    const params = new URLSearchParams({ binding });
+    if (nameId && nameId !== state.session?.nameId) params.set("nameId", nameId);
+    window.location.href = `/logout?${params}`;
+  };
 
   return (
     <Card>
@@ -101,6 +111,27 @@ export function SpPanel({ refreshKey }: { refreshKey: unknown }) {
             </Button>
             <Button variant="outline" onClick={() => login("redirect")} disabled={!advertises("HTTP-Redirect")}>
               <LogIn /> Sign on (HTTP-Redirect)
+            </Button>
+          </div>
+        )}
+
+        {idp && idp.sloEndpoints.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="text-muted-foreground text-sm" htmlFor="logout-name-id">
+              NameID
+            </label>
+            <input
+              id="logout-name-id"
+              className="bg-background h-9 min-w-64 rounded-md border px-3 font-mono text-sm"
+              placeholder={state.session?.nameId ?? "sign on first, or type a NameID"}
+              value={nameId}
+              onChange={(e) => setNameId(e.target.value)}
+            />
+            <Button variant="secondary" onClick={() => logout("post")} disabled={!logoutNameId || !advertisesSlo("HTTP-POST")}>
+              <LogOut /> Log out (HTTP-POST)
+            </Button>
+            <Button variant="outline" onClick={() => logout("redirect")} disabled={!logoutNameId || !advertisesSlo("HTTP-Redirect")}>
+              <LogOut /> Log out (HTTP-Redirect)
             </Button>
           </div>
         )}

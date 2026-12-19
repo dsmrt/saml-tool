@@ -224,6 +224,34 @@ saml-tool authn -b GET --sign --idp-metadata https://idp.example.com/saml/app_12
 saml-tool receiver --sign --idp-metadata https://idp.example.com/saml/app_123/metadata
 ```
 
+### Single Logout
+
+The receiver is also the SP's SLO URL, and takes logout messages over
+HTTP-POST and HTTP-Redirect. Over HTTP-Redirect, the signature is the
+query's `SigAlg`/`Signature`, and it's verified over the query exactly as
+received.
+
+- **SP-initiated:** the **Log out** buttons, or
+  `GET /logout?binding=post|redirect[&nameId=…&nameIdFormat=…&sessionIndex=…]`,
+  send a LogoutRequest to the IdP's SLO endpoint from metadata. It names the
+  last signed-on subject by default (NameID with its Format, and its
+  SessionIndex), is signed as AuthnRequests are, and its ID is remembered.
+  The LogoutResponse that comes back is verified: signature against the
+  metadata's certificates, `Destination`, `InResponseTo` the request it sent
+  (once), and `StatusCode` Success.
+- **IdP-initiated:** an incoming LogoutRequest's signature and `Destination`
+  are verified. When it's ACCEPTED, **Send LogoutResponse** answers it to the
+  IdP's SLO endpoint with `InResponseTo` its ID, signed when signing is on.
+
+| Check | Passes when |
+| --- | --- |
+| `xml-safety` | no DOCTYPE or entity declarations |
+| `logout-root-element` | a protocol `LogoutRequest` or `LogoutResponse` |
+| `logout-signature` | one enveloped root signature (POST) or a query signature (Redirect) verifies against a metadata certificate |
+| `logout-destination` | `Destination` is the SLO URL |
+| `logout-in-response-to` | a LogoutResponse answers a LogoutRequest this SP sent and awaits |
+| `logout-status` | a LogoutResponse's StatusCode is Success |
+
 Check ids are stable, so a failure reads the same wherever it's reported.
 Every field is read from the element the signature covered,
 so signature wrapping (XSW) is rejected. Encrypted assertions aren't supported.

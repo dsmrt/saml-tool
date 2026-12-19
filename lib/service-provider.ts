@@ -8,8 +8,9 @@ import type { Binding, OutgoingMessage } from "./outgoing";
 import { RequestTracker } from "./request-tracker";
 import type { DecodedSAMLMessage } from "./saml-decoder";
 import type { SigningKey } from "./request-signing";
-import { prepareAuthnRequest } from "./sp-requests";
-import { verifySamlResponse, type ResponseVerification } from "./sp-verifier";
+import { verifyLogoutMessage, type LogoutVerification } from "./logout";
+import { prepareAuthnRequest, prepareLogoutRequest, prepareLogoutResponse } from "./sp-requests";
+import { verifySamlResponse, type ResponseVerification, type Subject } from "./sp-verifier";
 import { parseXml } from "./xml";
 
 export interface SpSettings {
@@ -50,16 +51,23 @@ export interface NotVerified {
 
 /** A message as the receiver holds it: decoded, and verified when it's one the SP verifies. */
 export interface ReceivedMessage extends DecodedSAMLMessage {
-  verification?: ResponseVerification | NotVerified;
+  verification?: ResponseVerification | LogoutVerification | NotVerified;
+  /** For an accepted IdP LogoutRequest: the LogoutResponse that would answer it, until sent. */
+  logoutAnswer?: { requestId: string; destination: string; binding: Binding; signed: boolean };
 }
 
 export class ServiceProvider {
   private idpCache?: Promise<IdpDescriptor>;
   /** AuthnRequests sent and not yet answered. */
   readonly requests: RequestTracker<SentRequest>;
+  /** LogoutRequests sent and not yet answered. */
+  readonly logouts: RequestTracker<SentRequest & { nameId: string }>;
+  /** The subject of the last accepted Response: who SP-initiated logout logs out by default. */
+  session?: Subject;
 
   constructor(readonly settings: SpSettings) {
     this.requests = new RequestTracker(settings.requestTtlMs);
+    this.logouts = new RequestTracker(settings.requestTtlMs);
   }
 
   get sloUrl(): string {
@@ -133,7 +141,78 @@ export class ServiceProvider {
     if (inResponseTo !== undefined) {
       if (!this.requests.take(inResponseTo)) return unsolicited(inResponseTo);
     }
-    return this.verifyResponse(xml, inResponseTo);
+    const verification = await this.verifyResponse(xml, inResponseTo);
+    if (verification.outcome === "accepted" && verification.subject) this.session = verification.subject;
+    return verification;
+  }
+
+  /**
+   * SP-initiated logout: a LogoutRequest for `nameId` (default: the last
+   * accepted Response's subject) to the IdP's SLO endpoint for `binding`,
+   * signed as AuthnRequests are. Its ID is remembered for the LogoutResponse.
+   */
+  async startLogout(binding: Binding, subject: Partial<Pick<Subject, "nameId" | "nameIdFormat" | "sessionIndex">> = {}, relayState?: string) {
+    const idp = await this.requireIdp();
+    const endpoint = endpointFor(idp.sloEndpoints, binding);
+    if (!endpoint) throw new Error(`The IdP advertises no SingleLogoutService for ${bindingUri(binding)}.`);
+    const nameId = subject.nameId ?? this.session?.nameId;
+    if (!nameId) throw new Error("No NameID to log out: sign on first, or give one.");
+    const fromSession = subject.nameId === undefined || subject.nameId === this.session?.nameId;
+    const prepared = prepareLogoutRequest(
+      {
+        issuer: this.settings.entityId,
+        nameId,
+        nameIdFormat: subject.nameIdFormat ?? (fromSession ? this.session?.nameIdFormat : undefined),
+        sessionIndex: subject.sessionIndex ?? (fromSession ? this.session?.sessionIndex || undefined : undefined),
+      },
+      { binding, destination: endpoint.location, relayState, signing: this.signingKeyFor(idp) },
+    );
+    this.logouts.remember(prepared.message.id, { binding, relayState, nameId });
+    return prepared;
+  }
+
+  /**
+   * Verifies a logout message at the SLO URL: its signature against the IdP's
+   * certificates (in the query, for HTTP-Redirect: pass `rawQuery`), its
+   * Destination and, for a LogoutResponse, that it answers a LogoutRequest
+   * this SP sent (once) with Success.
+   */
+  async receiveLogout(xml: string, rawQuery?: string): Promise<LogoutVerification | NotVerified> {
+    let idp: IdpDescriptor;
+    try {
+      idp = await this.requireIdp();
+    } catch (error) {
+      return { outcome: "not-verified", reason: (error as Error).message };
+    }
+    const verification = verifyLogoutMessage(xml, {
+      idpCertificates: idp.signingCertificatesPem,
+      sloUrl: this.sloUrl,
+      awaiting: (id) => this.logouts.awaits(id),
+      rawQuery,
+    });
+    if (verification.kind === "LogoutResponse" && verification.inResponseTo) this.logouts.take(verification.inResponseTo);
+    if (verification.outcome === "accepted" && verification.kind === "LogoutResponse") this.session = undefined;
+    return verification;
+  }
+
+  /**
+   * The LogoutResponse answering an accepted IdP LogoutRequest, to the IdP's
+   * SLO endpoint (`binding` if it has one, else the other), signed when
+   * signing is on, with InResponseTo its ID.
+   */
+  async answerLogout(request: LogoutVerification, binding: Binding = "POST", relayState?: string) {
+    if (request.outcome !== "accepted" || request.kind !== "LogoutRequest" || !request.id) {
+      throw new Error("Only an accepted LogoutRequest is answered.");
+    }
+    const idp = await this.requireIdp();
+    const endpoint = logoutAnswerEndpoint(idp, binding);
+    if (!endpoint) throw new Error("The IdP advertises no SingleLogoutService to answer to.");
+    const answerBinding: Binding = endpoint.binding === bindingUri("POST") ? "POST" : "GET";
+    if (this.session && this.session.nameId === request.nameId) this.session = undefined;
+    return prepareLogoutResponse(
+      { issuer: this.settings.entityId, inResponseTo: request.id },
+      { binding: answerBinding, destination: endpoint.location, relayState, signing: this.signingKeyFor(idp) },
+    );
   }
 
   /** The IdP's metadata, loaded once; `refresh` reloads it (e.g. after a key rotation). */
@@ -167,6 +246,11 @@ export class ServiceProvider {
       inResponseTo,
     });
   }
+}
+
+/** Where a LogoutResponse goes: the IdP's SLO endpoint for `binding`, else its other one. */
+export function logoutAnswerEndpoint(idp: IdpDescriptor, binding: Binding) {
+  return endpointFor(idp.sloEndpoints, binding) ?? endpointFor(idp.sloEndpoints, binding === "POST" ? "GET" : "POST");
 }
 
 /** The root element's InResponseTo (never an assertion's), or undefined. */

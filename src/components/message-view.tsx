@@ -11,6 +11,7 @@ import { CopyButton } from "@/components/copy-button";
 import { InfoGrid, InfoItem } from "@/components/info-item";
 import { SpResponseCard } from "@/components/sp-response-card";
 import { VerificationCard } from "@/components/verification-card";
+import { LogoutAnswerCard } from "@/components/logout-answer-card";
 import { formatXML } from "@/lib/xml";
 
 const typeBadgeClass: Record<string, string> = {
@@ -27,7 +28,10 @@ export function MessageView({ message }: { message: ReceivedMessage }) {
 
   return (
     <div className="flex flex-col gap-6">
-      {message.verification && <VerificationCard verification={message.verification} what="Response" />}
+      {message.verification && (
+        <VerificationCard verification={message.verification} what={parsed.messageType ?? "message"} />
+      )}
+      {message.logoutAnswer && <LogoutAnswerCard answer={message.logoutAnswer} />}
 
       <Card>
         <CardHeader>

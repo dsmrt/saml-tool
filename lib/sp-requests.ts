@@ -1,7 +1,8 @@
 /**
  * Builds the SP's outgoing requests, signed when asked, encoded for their binding.
  */
-import { encodeOutgoing, type Binding, type OutgoingMessage } from "./outgoing";
+import { buildLogoutRequest, buildLogoutResponse, type LogoutRequestOptions, type LogoutResponseOptions } from "./logout";
+import { encodeOutgoing, type Binding, type OutgoingMessage, type SamlParameter } from "./outgoing";
 import { redirectQuerySigner, signRootEnveloped, type SigningKey } from "./request-signing";
 import type { SAMLConfig } from "./saml-config";
 import { buildAuthnRequest, generateRequestId } from "./saml-lib";
@@ -20,6 +21,8 @@ export interface PrepareOptions {
   /** Sign with this key; omit to send unsigned. */
   readonly signing?: SigningKey;
   readonly id?: string;
+  /** SAMLRequest (default) or SAMLResponse. */
+  readonly parameter?: SamlParameter;
 }
 
 /** Signs and encodes an already-built request `xml` whose root has `id`. */
@@ -31,7 +34,7 @@ export function prepareRequest(xml: string, id: string, options: PrepareOptions)
     xml: body,
     binding,
     destination,
-    parameter: "SAMLRequest",
+    parameter: options.parameter ?? "SAMLRequest",
     relayState,
     querySigner: signing && binding === "GET" ? redirectQuerySigner(signing) : undefined,
   });
@@ -43,4 +46,22 @@ export function prepareAuthnRequest(config: SAMLConfig, options: PrepareOptions)
   const id = options.id ?? generateRequestId();
   const xml = buildAuthnRequest({ ...config, idp: { ...config.idp, ssoUrl: options.destination } }, id);
   return prepareRequest(xml, id, options);
+}
+
+/** A LogoutRequest naming `nameId`, to the IdP's SLO endpoint. */
+export function prepareLogoutRequest(
+  logout: Omit<LogoutRequestOptions, "id" | "destination">,
+  options: PrepareOptions,
+): PreparedRequest {
+  const id = options.id ?? generateRequestId();
+  return prepareRequest(buildLogoutRequest({ ...logout, id, destination: options.destination }), id, options);
+}
+
+/** A LogoutResponse answering the IdP's LogoutRequest. */
+export function prepareLogoutResponse(
+  logout: Omit<LogoutResponseOptions, "id" | "destination">,
+  options: Omit<PrepareOptions, "parameter">,
+): PreparedRequest {
+  const id = options.id ?? generateRequestId();
+  return prepareRequest(buildLogoutResponse({ ...logout, id, destination: options.destination }), id, { ...options, parameter: "SAMLResponse" });
 }

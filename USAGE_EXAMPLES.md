@@ -76,6 +76,18 @@ saml-tool authn --no-sign --idp-metadata ./idp-metadata.xml
 
 Give the IdP the SP's certificate: it's in the receiver's `/metadata`.
 
+### Single Logout
+
+```bash
+# SP-initiated: log out the last signed-on subject, or a given NameID
+open "http://localhost:3000/logout?binding=post"
+open "http://localhost:3000/logout?binding=redirect&nameId=ada@example.com"
+```
+
+For IdP-initiated logout, point the app's SLO URL at the receiver
+(`http://localhost:3000/receive`). The receiver verifies the IdP's
+LogoutRequest and offers **Send LogoutResponse** to answer it.
+
 ## Custom Configuration
 
 ### Using CLI Arguments

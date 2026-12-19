@@ -1,0 +1,239 @@
+/**
+ * Single Logout on the SP side (saml-core §3.7, saml-bindings §3.4–3.5):
+ * building the SP's LogoutRequest and LogoutResponse, and verifying the IdP's.
+ *
+ * Check ids are stable, like the Response verifier's.
+ */
+import { createVerify } from "node:crypto";
+import { CheckList, type Check } from "./sp-verifier";
+import { Namespace, UnsafeXmlError, childElements, parseXml } from "./xml";
+import { SIGNATURE_ALGORITHMS, verifyElementSignature, type SignatureResult } from "./xml-signature";
+
+export type LogoutCheckId =
+  | "xml-safety"
+  | "logout-root-element"
+  | "logout-signature"
+  | "logout-destination"
+  | "logout-in-response-to"
+  | "logout-status";
+
+const ORDER: readonly LogoutCheckId[] = [
+  "xml-safety",
+  "logout-root-element",
+  "logout-signature",
+  "logout-destination",
+  "logout-in-response-to",
+  "logout-status",
+];
+
+export const SUCCESS_STATUS = "urn:oasis:names:tc:SAML:2.0:status:Success";
+
+const escapeXml = (value: string) =>
+  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+
+// ------------------------------------------------------------------ building
+
+export interface LogoutRequestOptions {
+  readonly id: string;
+  readonly issuer: string;
+  readonly destination: string;
+  readonly nameId: string;
+  readonly nameIdFormat?: string;
+  readonly sessionIndex?: string;
+  readonly issueInstant?: Date;
+}
+
+/** A `<samlp:LogoutRequest>` as an SP sends it. */
+export function buildLogoutRequest(options: LogoutRequestOptions): string {
+  const format = options.nameIdFormat ? ` Format="${escapeXml(options.nameIdFormat)}"` : "";
+  const sessionIndex = options.sessionIndex ? `<samlp:SessionIndex>${escapeXml(options.sessionIndex)}</samlp:SessionIndex>` : "";
+  return (
+    `<samlp:LogoutRequest xmlns:samlp="${Namespace.PROTOCOL}" xmlns:saml="${Namespace.ASSERTION}" ID="${escapeXml(options.id)}" Version="2.0" ` +
+    `IssueInstant="${(options.issueInstant ?? new Date()).toISOString()}" Destination="${escapeXml(options.destination)}">` +
+    `<saml:Issuer>${escapeXml(options.issuer)}</saml:Issuer>` +
+    `<saml:NameID${format}>${escapeXml(options.nameId)}</saml:NameID>` +
+    sessionIndex +
+    `</samlp:LogoutRequest>`
+  );
+}
+
+export interface LogoutResponseOptions {
+  readonly id: string;
+  readonly issuer: string;
+  readonly destination: string;
+  readonly inResponseTo: string;
+  readonly statusCode?: string;
+  readonly issueInstant?: Date;
+}
+
+/** A `<samlp:LogoutResponse>` answering a LogoutRequest. */
+export function buildLogoutResponse(options: LogoutResponseOptions): string {
+  return (
+    `<samlp:LogoutResponse xmlns:samlp="${Namespace.PROTOCOL}" xmlns:saml="${Namespace.ASSERTION}" ID="${escapeXml(options.id)}" Version="2.0" ` +
+    `IssueInstant="${(options.issueInstant ?? new Date()).toISOString()}" Destination="${escapeXml(options.destination)}" ` +
+    `InResponseTo="${escapeXml(options.inResponseTo)}">` +
+    `<saml:Issuer>${escapeXml(options.issuer)}</saml:Issuer>` +
+    `<samlp:Status><samlp:StatusCode Value="${escapeXml(options.statusCode ?? SUCCESS_STATUS)}"/></samlp:Status>` +
+    `</samlp:LogoutResponse>`
+  );
+}
+
+// ------------------------------------------------- HTTP-Redirect signatures
+
+const REDIRECT_ALGORITHMS: Record<string, string> = {
+  [SIGNATURE_ALGORITHMS.RSA_SHA256]: "RSA-SHA256",
+  [SIGNATURE_ALGORITHMS.RSA_SHA384]: "RSA-SHA384",
+  [SIGNATURE_ALGORITHMS.RSA_SHA512]: "RSA-SHA512",
+};
+
+/**
+ * Verifies an HTTP-Redirect message's `SigAlg`/`Signature` (saml-bindings
+ * §3.4.4.1). `rawQuery` is the query string exactly as received (no leading
+ * `?`): the signature is over its octets, not over re-encoded values.
+ */
+export function verifyRedirectSignature(rawQuery: string, certificates: readonly string[]): SignatureResult {
+  const segments = rawQuery.split("&").filter((segment) => segment !== "");
+  const named = (name: string) => segments.filter((segment) => segment.split("=")[0] === name);
+  for (const name of ["SAMLRequest", "SAMLResponse", "RelayState", "SigAlg", "Signature"]) {
+    if (named(name).length > 1) return { status: "invalid", reason: `${name} appears more than once in the query` };
+  }
+  const message = [...named("SAMLRequest"), ...named("SAMLResponse")];
+  const [sigAlgSegment] = named("SigAlg");
+  const [signatureSegment] = named("Signature");
+  if (!signatureSegment && !sigAlgSegment) return { status: "absent" };
+  if (!signatureSegment || !sigAlgSegment) return { status: "invalid", reason: "the query has SigAlg or Signature without the other" };
+  if (message.length !== 1) return { status: "invalid", reason: "the query must carry exactly one SAMLRequest or SAMLResponse" };
+
+  const params = new URLSearchParams(rawQuery);
+  const sigAlg = params.get("SigAlg") ?? "";
+  const algorithm = REDIRECT_ALGORITHMS[sigAlg];
+  if (!algorithm) {
+    return {
+      status: "invalid",
+      reason: `SigAlg "${sigAlg}" is not RSA-SHA256/384/512${/sha1/i.test(sigAlg) ? " (SHA-1 is refused)" : ""}`,
+    };
+  }
+  if (certificates.length === 0) return { status: "invalid", reason: "there is no pinned IdP certificate to verify it with" };
+
+  const octets = [message[0]!, ...named("RelayState"), sigAlgSegment].join("&");
+  const signature = params.get("Signature") ?? "";
+  for (const [index, certificate] of certificates.entries()) {
+    try {
+      if (createVerify(algorithm).update(octets, "utf8").verify(certificate, signature, "base64")) {
+        return { status: "valid", certificateIndex: index, signatureAlgorithm: sigAlg };
+      }
+    } catch {
+      // try the next certificate
+    }
+  }
+  return { status: "invalid", reason: `the query signature verifies against none of the ${certificates.length} pinned certificate(s)` };
+}
+
+// ---------------------------------------------------------------- verifying
+
+export interface LogoutExpectations {
+  /** The IdP's signing certificates (PEM), from its metadata. */
+  readonly idpCertificates: readonly string[];
+  /** The SP's SLO URL, which the message must be addressed to. */
+  readonly sloUrl: string;
+  /** Whether the SP awaits an answer to the LogoutRequest with this ID. */
+  readonly awaiting: (id: string) => boolean;
+  /**
+   * For a message that arrived by HTTP-Redirect: the query exactly as received.
+   * Its signature is over the query, not in the XML.
+   */
+  readonly rawQuery?: string;
+}
+
+export interface LogoutVerification {
+  readonly outcome: "accepted" | "rejected";
+  readonly kind?: "LogoutRequest" | "LogoutResponse";
+  readonly checks: readonly Check<LogoutCheckId>[];
+  readonly id?: string;
+  readonly inResponseTo?: string;
+  /** A LogoutRequest's subject. */
+  readonly nameId?: string;
+  readonly nameIdFormat?: string;
+  readonly sessionIndexes?: readonly string[];
+  readonly issuer?: string;
+}
+
+export function verifyLogoutMessage(xml: string, expected: LogoutExpectations): LogoutVerification {
+  const checks = new CheckList<LogoutCheckId>();
+  const done = (extra: Partial<LogoutVerification> = {}): LogoutVerification => ({
+    outcome: checks.anyFailed ? "rejected" : "accepted",
+    checks: checks.toChecks(ORDER),
+    ...extra,
+  });
+
+  let document: Document;
+  try {
+    document = parseXml(xml);
+    checks.pass("xml-safety", "no DOCTYPE or entity declarations; well-formed");
+  } catch (error) {
+    checks.fail("xml-safety", error instanceof UnsafeXmlError ? error.message : `not well-formed XML: ${(error as Error).message}`);
+    return done();
+  }
+
+  const root = document.documentElement;
+  const kind = root.localName;
+  if (root.namespaceURI !== Namespace.PROTOCOL || (kind !== "LogoutRequest" && kind !== "LogoutResponse")) {
+    checks.fail("logout-root-element", `root element is <${root.nodeName}> in "${root.namespaceURI}", expected a protocol LogoutRequest or LogoutResponse`);
+    return done();
+  }
+  checks.pass("logout-root-element", `<${root.nodeName}>`);
+
+  const id = root.getAttribute("ID") ?? "";
+  const [issuerElement] = childElements(root, Namespace.ASSERTION, "Issuer");
+  const issuer = issuerElement?.textContent?.trim() || undefined;
+
+  // Signature: in the query for HTTP-Redirect (the binding drops any XML one), else on the root.
+  if (expected.rawQuery !== undefined) {
+    const result = verifyRedirectSignature(expected.rawQuery, expected.idpCertificates);
+    if (result.status === "absent") checks.fail("logout-signature", "the HTTP-Redirect query carries no SigAlg/Signature: unsigned");
+    else if (result.status === "invalid") checks.fail("logout-signature", `HTTP-Redirect query: ${result.reason}`);
+    else checks.pass("logout-signature", `HTTP-Redirect query signed (${result.signatureAlgorithm.replace(/^.*#/, "")}) with certificate [${result.certificateIndex}]`);
+  } else {
+    const result = verifyElementSignature(xml, document, root, expected.idpCertificates);
+    if (result.status === "absent") checks.fail("logout-signature", `no <ds:Signature> on the ${kind}: unsigned`);
+    else if (result.status === "invalid") checks.fail("logout-signature", result.reason);
+    else checks.pass("logout-signature", `${kind} signed (${result.signatureAlgorithm.replace(/^.*#/, "")}) with certificate [${result.certificateIndex}]`);
+  }
+
+  const destination = root.getAttribute("Destination");
+  if (destination !== expected.sloUrl) {
+    checks.fail("logout-destination", `Destination="${destination ?? ""}", expected "${expected.sloUrl}"`);
+  } else {
+    checks.pass("logout-destination", destination);
+  }
+
+  if (kind === "LogoutRequest") {
+    const [nameIdElement] = childElements(root, Namespace.ASSERTION, "NameID");
+    const sessionIndexes = childElements(root, Namespace.PROTOCOL, "SessionIndex").map((e) => e.textContent?.trim() ?? "");
+    return done({
+      kind,
+      id,
+      issuer,
+      nameId: nameIdElement?.textContent?.trim(),
+      nameIdFormat: nameIdElement?.getAttribute("Format") || undefined,
+      sessionIndexes,
+    });
+  }
+
+  const inResponseTo = root.getAttribute("InResponseTo") ?? "";
+  if (!inResponseTo || !expected.awaiting(inResponseTo)) {
+    checks.fail("logout-in-response-to", `InResponseTo="${inResponseTo}" answers no LogoutRequest this SP awaits`);
+  } else {
+    checks.pass("logout-in-response-to", inResponseTo);
+  }
+  const [status] = childElements(root, Namespace.PROTOCOL, "Status");
+  const [code] = status ? childElements(status, Namespace.PROTOCOL, "StatusCode") : [];
+  const value = code?.getAttribute("Value") ?? "";
+  if (value !== SUCCESS_STATUS) {
+    const [nested] = code ? childElements(code, Namespace.PROTOCOL, "StatusCode") : [];
+    checks.fail("logout-status", `StatusCode/@Value="${value}", expected "${SUCCESS_STATUS}"${nested ? ` (second-level ${nested.getAttribute("Value")})` : ""}`);
+  } else {
+    checks.pass("logout-status", SUCCESS_STATUS);
+  }
+  return done({ kind, id, issuer, inResponseTo });
+}
