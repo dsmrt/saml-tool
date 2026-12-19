@@ -4,10 +4,11 @@
  */
 import { buildSpMetadata } from "./metadata-lib";
 import { bindingUri, endpointFor, loadIdpMetadata, type IdpDescriptor } from "./idp-metadata";
-import { encodeOutgoing, type Binding, type OutgoingMessage } from "./outgoing";
+import type { Binding, OutgoingMessage } from "./outgoing";
 import { RequestTracker } from "./request-tracker";
 import type { DecodedSAMLMessage } from "./saml-decoder";
-import { buildAuthnRequest, generateRequestId } from "./saml-lib";
+import type { SigningKey } from "./request-signing";
+import { prepareAuthnRequest } from "./sp-requests";
 import { verifySamlResponse, type ResponseVerification } from "./sp-verifier";
 import { parseXml } from "./xml";
 
@@ -26,7 +27,10 @@ export interface SpSettings {
   sloUrl?: string;
   /** The SP's signing certificate and key (PEM), when it has them. */
   signing?: { certificate: string; privateKey: string };
-  /** Sign AuthnRequests and LogoutRequests (needs `signing`). */
+  /**
+   * Sign AuthnRequests and LogoutRequests (needs `signing`). Unset: sign when
+   * the IdP's metadata says WantAuthnRequestsSigned and there's a key.
+   */
   sign?: boolean;
   /** How long a sent request's ID is awaited, in ms (default 15 minutes). */
   requestTtlMs?: number;
@@ -76,6 +80,20 @@ export class ServiceProvider {
     });
   }
 
+  /**
+   * The key to sign requests with, or undefined to send them unsigned:
+   * `sign` when set, else whatever the IdP's metadata asks for
+   * (WantAuthnRequestsSigned) when the SP has a key.
+   */
+  signingKeyFor(idp: IdpDescriptor | undefined): SigningKey | undefined {
+    const { sign, signing } = this.settings;
+    if (sign === true && !signing) {
+      throw new Error("Request signing is on, but the SP has no certificate and key (run `saml-tool init`, or set sp.certificatePath and sp.privateKeyPath).");
+    }
+    if (sign === false || !signing) return undefined;
+    return sign === true || idp?.wantAuthnRequestsSigned ? signing : undefined;
+  }
+
   /** The IdP's metadata, or an error naming what's missing. */
   async requireIdp(): Promise<IdpDescriptor> {
     const pending = this.idp();
@@ -91,16 +109,15 @@ export class ServiceProvider {
     const idp = await this.requireIdp();
     const endpoint = endpointFor(idp.ssoEndpoints, binding);
     if (!endpoint) throw new Error(`The IdP advertises no SingleSignOnService for ${bindingUri(binding)}.`);
-    const id = generateRequestId();
-    const xml = buildAuthnRequest(
+    const { message } = prepareAuthnRequest(
       {
         sp: { entityId: this.settings.entityId, assertionConsumerServiceURL: this.settings.acsUrl, nameIDFormat: this.settings.nameIdFormat },
         idp: { entityId: idp.entityId, ssoUrl: endpoint.location },
         request: { binding, forceAuthn: this.settings.forceAuthn, isPassive: this.settings.isPassive },
       },
-      id,
+      { binding, destination: endpoint.location, relayState, signing: this.signingKeyFor(idp) },
     );
-    const message = encodeOutgoing({ id, xml, binding, destination: endpoint.location, parameter: "SAMLRequest", relayState });
+    const { id } = message;
     this.requests.remember(id, { binding, relayState });
     return message;
   }

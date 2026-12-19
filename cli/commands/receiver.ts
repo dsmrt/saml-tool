@@ -13,7 +13,7 @@ import {
   type ReceivedAuthnRequest,
 } from "../../lib/saml-response-lib";
 import receiverHtml from "../../src/index.html";
-import { BIN, loadSamlConfigIfPresent, loadSpSigningMaterial } from "../util";
+import { BIN, loadSamlConfigIfPresent, loadSpSigningMaterial, signFlag } from "../util";
 import { getProfilePaths, profileFlagPrefix, type CommandContext } from "../profiles";
 
 let latestMessage: ReceivedMessage | null = null;
@@ -54,6 +54,9 @@ Verifying Responses (SP side):
                                 (default: sp.assertionConsumerServiceURL, else http://localhost:<port>/receive)
       --slo-url <url>           This SP's Single Logout URL (default: sp.sloUrl, else the ACS URL)
       --sp-config <path>        SP config (default: ${paths.samlConfig})
+      --sign / --no-sign        Sign AuthnRequests and LogoutRequests with the SP's key
+                                (default: request.sign in the SP config, else as the IdP's
+                                metadata asks with WantAuthnRequestsSigned)
 
 The SP's own metadata is served at /metadata, with its signing certificate
 (sp.certificatePath in the SP config, else ${paths.certDir}/idp-cert.pem).
@@ -94,6 +97,8 @@ export async function run(argv: string[], ctx: CommandContext) {
       "sp-entity-id": { type: "string" },
       "acs-url": { type: "string" },
       "slo-url": { type: "string" },
+      sign: { type: "boolean" },
+      "no-sign": { type: "boolean" },
       help: { type: "boolean", short: "h", default: false },
     },
     allowPositionals: false,
@@ -119,6 +124,7 @@ export async function run(argv: string[], ctx: CommandContext) {
     nameIdFormat: spConfig?.sp.nameIDFormat,
     sloUrl: values["slo-url"] ?? spConfig?.sp.sloUrl,
     signing: loadSpSigningMaterial(spConfig, values["sp-config"], ctx.profile),
+    sign: signFlag(values, spConfig),
     forceAuthn: spConfig?.request.forceAuthn,
     isPassive: spConfig?.request.isPassive,
   });
@@ -286,6 +292,9 @@ export async function run(argv: string[], ctx: CommandContext) {
   console.log(`   SP ACS URL:  ${sp.settings.acsUrl}`);
   console.log(`   SP SLO URL:  ${sp.sloUrl}`);
   console.log(`   SP metadata: http://localhost:${server.port}/metadata${sp.settings.signing ? "" : " (no signing certificate)"}`);
+  console.log(
+    `   Request signing: ${sp.settings.sign === undefined ? "as the IdP's metadata asks" : sp.settings.sign ? "on" : "off"}${sp.settings.signing ? "" : " (no key)"}`,
+  );
   console.log(`   IdP metadata: ${sp.settings.idpMetadata ?? "(none: Responses are decoded but not verified)"}`);
   sp.idp()?.then(
     (idp) => console.log(`   IdP: ${idp.entityId} (${idp.signingCertificatesPem.length} signing certificate(s))`),

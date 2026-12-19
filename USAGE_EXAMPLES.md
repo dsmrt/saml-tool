@@ -60,6 +60,22 @@ open "http://localhost:3000/login?binding=redirect"
 Each request ID is answered once: posting the same Response again is refused
 as unsolicited (a replay).
 
+### Signed AuthnRequests
+
+```bash
+# Generate the profile's cert/key once
+saml-tool init
+
+# POST: enveloped XML signature; GET: SigAlg + Signature on the query
+saml-tool authn -b POST --sign --idp-metadata ./idp-metadata.xml -o xml
+saml-tool authn -b GET  --sign --idp-metadata ./idp-metadata.xml -o url
+
+# Never sign, even when the IdP's metadata asks
+saml-tool authn --no-sign --idp-metadata ./idp-metadata.xml
+```
+
+Give the IdP the SP's certificate: it's in the receiver's `/metadata`.
+
 ## Custom Configuration
 
 ### Using CLI Arguments

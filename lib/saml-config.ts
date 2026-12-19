@@ -67,5 +67,11 @@ export interface SAMLConfig {
         forceAuthn?: boolean;
         isPassive?: boolean;
         protocolBinding?: string;
+        /**
+         * Sign AuthnRequests and LogoutRequests with the SP's key (sp.certificate*).
+         * Unset: sign when the IdP's metadata says WantAuthnRequestsSigned.
+         * --sign / --no-sign override it.
+         */
+        sign?: boolean;
     };
 }

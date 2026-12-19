@@ -105,3 +105,31 @@ describe("SP metadata", () => {
     expect(childElements(signed, Namespace.METADATA, "SPSSODescriptor")[0]!.getAttribute("AuthnRequestsSigned")).toBe("true");
   });
 });
+
+describe("request signing", () => {
+  const signing = { certificate: SP.certificate, privateKey: SP.privateKey };
+  const sp = async (sign: boolean | undefined, wantAuthnRequestsSigned = false, withKey = true) =>
+    new ServiceProvider({
+      entityId: SP_ENTITY_ID,
+      acsUrl: ACS_URL,
+      idpMetadata: await idpMetadataFile({ wantAuthnRequestsSigned }),
+      signing: withKey ? signing : undefined,
+      sign,
+    });
+  const isSigned = (message: { form?: { SAMLRequest?: string } }) =>
+    Buffer.from(message.form!.SAMLRequest!, "base64").toString("utf8").includes("<ds:Signature");
+
+  test("--sign signs, --no-sign doesn't, whatever the IdP asks", async () => {
+    expect(isSigned(await (await sp(true)).startLogin("POST"))).toBe(true);
+    expect(isSigned(await (await sp(false, true)).startLogin("POST"))).toBe(false);
+  });
+
+  test("unset, it follows the IdP's WantAuthnRequestsSigned", async () => {
+    expect(isSigned(await (await sp(undefined, true)).startLogin("POST"))).toBe(true);
+    expect(isSigned(await (await sp(undefined, false)).startLogin("POST"))).toBe(false);
+  });
+
+  test("--sign without a key is an error", async () => {
+    expect((await sp(true, false, false)).startLogin("POST")).rejects.toThrow(/no certificate and key/);
+  });
+});

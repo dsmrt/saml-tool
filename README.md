@@ -112,6 +112,7 @@ Options:
   -e, --entityId <id>           SP entity ID
   -a, --acsUrl <url>            Assertion Consumer Service URL
   -o, --output <type>           Output type: url, html, xml, browser (default: browser)
+      --sign / --no-sign        Sign with the SP's key (default: request.sign, else as the IdP's metadata asks)
   -r, --relayState <state>      RelayState parameter
   -f, --forceAuthn              Force authentication
   -p, --isPassive               Passive authentication
@@ -201,6 +202,26 @@ certificate when there is one: `sp.certificatePath` / `sp.privateKeyPath` in
 
 ```bash
 curl http://localhost:3000/metadata
+```
+
+### Signed AuthnRequests
+
+For IdPs set to `WantAuthnRequestsSigned`, `authn` and the receiver sign with
+the SP's key (the profile's cert from `saml-tool init`, or `sp.certificatePath`
+/ `sp.privateKeyPath`):
+
+- **HTTP-POST:** an enveloped signature on the AuthnRequest: exclusive c14n,
+  RSA-SHA256, `Reference URI="#<ID>"`, right after `Issuer`.
+- **HTTP-Redirect:** `SigAlg` and `Signature` over the exact query, in
+  saml-bindings §3.4.4.1 order: `SAMLRequest`, `RelayState` if present, `SigAlg`.
+
+`--sign` / `--no-sign` decide; without either, `request.sign` in
+`saml-config.ts` does, and without that, requests are signed when the IdP's
+metadata says `WantAuthnRequestsSigned="true"` and there's a key.
+
+```bash
+saml-tool authn -b GET --sign --idp-metadata https://idp.example.com/saml/app_123/metadata
+saml-tool receiver --sign --idp-metadata https://idp.example.com/saml/app_123/metadata
 ```
 
 Check ids are stable, so a failure reads the same wherever it's reported.

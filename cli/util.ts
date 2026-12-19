@@ -130,3 +130,11 @@ export async function applyIdpMetadata(
   }
   return idp;
 }
+
+/** --sign / --no-sign, else the profile's request.sign, else undefined ("as the IdP's metadata asks"). */
+export function signFlag(values: { sign?: boolean; "no-sign"?: boolean }, config: SAMLConfig | undefined): boolean | undefined {
+  if (values.sign && values["no-sign"]) throw new Error("Pass --sign or --no-sign, not both.");
+  if (values.sign) return true;
+  if (values["no-sign"]) return false;
+  return config?.request.sign;
+}
