@@ -1,9 +1,12 @@
 import { test, expect, describe } from "bun:test";
+import { inflateRawSync } from "node:zlib";
 import {
   generateRequestId,
   generateTimestamp,
   buildAuthnRequest,
   encodeForPost,
+  encodeForRedirect,
+  decodeRequest,
   buildRedirectUrl,
   buildPostForm,
 } from "./saml-lib";
@@ -95,5 +98,25 @@ describe("SAML Library", () => {
 
     expect(form).toContain('name="RelayState"');
     expect(form).toContain(`value="${relayState}"`);
+  });
+
+  test("HTTP-Redirect URL carries the SAMLRequest encoded once, and inflates back to the XML", async () => {
+    // Long enough that base64 output contains '+', '/' and '=' — the characters double-encoding mangles.
+    const request = buildAuthnRequest(defaultConfig).repeat(3);
+    const encoded = await encodeForRedirect(request);
+    const url = buildRedirectUrl(defaultConfig, encoded, "/after-login");
+
+    const query = new URL(url).search.slice(1);
+    expect(query).not.toContain("%25"); // a '%' encoded again
+    const params = new URLSearchParams(query);
+    const samlRequest = params.get("SAMLRequest")!;
+    expect(samlRequest).toMatch(/^[A-Za-z0-9+/]+=*$/);
+    expect(inflateRawSync(Buffer.from(samlRequest, "base64")).toString("utf-8")).toBe(request);
+    expect(params.get("RelayState")).toBe("/after-login");
+  });
+
+  test("decodeRequest inflates an HTTP-Redirect SAMLRequest", async () => {
+    const request = buildAuthnRequest(defaultConfig);
+    expect(decodeRequest(await encodeForRedirect(request), "GET")).toBe(request);
   });
 });

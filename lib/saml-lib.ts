@@ -1,4 +1,4 @@
-import { deflateRaw } from "node:zlib";
+import { deflateRaw, inflateRawSync } from "node:zlib";
 import { promisify } from "node:util";
 import type { SAMLConfig } from "./saml-config";
 
@@ -37,11 +37,15 @@ export function buildAuthnRequest(config: SAMLConfig, requestId?: string): strin
   return authnRequest;
 }
 
+/**
+ * HTTP-Redirect binding (saml-bindings §3.4.4.1): DEFLATE, then base64.
+ *
+ * Returns the base64 only. URL-encoding is the query builder's job
+ * (`URLSearchParams`), so encoding here too would encode the value twice.
+ */
 export async function encodeForRedirect(samlRequest: string): Promise<string> {
-  // For HTTP-Redirect binding: deflate -> base64 -> URL encode
   const deflated = await deflateRawAsync(Buffer.from(samlRequest, "utf-8"));
-  const base64 = deflated.toString("base64");
-  return encodeURIComponent(base64);
+  return deflated.toString("base64");
 }
 
 export function encodeForPost(samlRequest: string): string {
@@ -89,11 +93,7 @@ export function buildPostForm(config: SAMLConfig, encodedRequest: string, relayS
 export function decodeRequest(encodedRequest: string, binding: "POST" | "GET"): string {
   if (binding === "POST") {
     return Buffer.from(encodedRequest, "base64").toString("utf-8");
-  } else {
-    // For GET binding, reverse the process: URL decode -> base64 decode -> inflate
-    const urlDecoded = decodeURIComponent(encodedRequest);
-    const buffer = Buffer.from(urlDecoded, "base64");
-    // Note: Inflation would require zlib.inflateRaw, but we'll keep decoding simple for now
-    return buffer.toString("utf-8");
   }
+  // HTTP-Redirect: the value as read from the query (already URL-decoded) -> base64 decode -> inflate
+  return inflateRawSync(Buffer.from(encodedRequest, "base64")).toString("utf-8");
 }
