@@ -191,6 +191,6 @@ describe("request signing", () => {
   });
 
   test("--sign without a key is an error", async () => {
-    expect((await sp(true, false, false)).startLogin("POST")).rejects.toThrow(/no certificate and key/);
+    await expect((await sp(true, false, false)).startLogin("POST")).rejects.toThrow(/no certificate and key/);
   });
 });

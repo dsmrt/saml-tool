@@ -85,6 +85,6 @@ describe("loadIdpMetadata", () => {
           : new Response("nope", { status: 404 }),
     });
     expect((await loadIdpMetadata(`${server.url}md`)).entityId).toBe("https://idp.test/saml");
-    expect(loadIdpMetadata(`${server.url}missing`)).rejects.toThrow(/404/);
+    await expect(loadIdpMetadata(`${server.url}missing`)).rejects.toThrow(/404/);
   });
 });

@@ -166,7 +166,7 @@ describe("ServiceProvider logout", () => {
   });
 
   test("SP-initiated: refuses without a NameID", async () => {
-    expect((await sp()).startLogout("POST")).rejects.toThrow(/NameID/);
+    await expect((await sp()).startLogout("POST")).rejects.toThrow(/NameID/);
   });
 
   test("IdP-initiated: an accepted LogoutRequest is answered with a signed Success LogoutResponse", async () => {
@@ -188,7 +188,7 @@ describe("ServiceProvider logout", () => {
     const provider = await sp();
     const verification = await provider.receiveLogout(idpLogoutRequest("POST", ATTACKER).xml);
     expect(verification.outcome).toBe("rejected");
-    expect(provider.answerLogout(verification as LogoutVerification)).rejects.toThrow(/accepted/);
+    await expect(provider.answerLogout(verification as LogoutVerification)).rejects.toThrow(/accepted/);
   });
 });
 
